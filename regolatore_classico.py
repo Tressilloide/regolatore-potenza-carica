@@ -26,6 +26,13 @@ CALMA_INTERVALLO_S; fanno eccezione i cali grossi (due volte la soglia), che
 passano subito. Il prezzo: per qualche decina di secondi si puo' prelevare
 fino a una soglia in piu' del concesso, o lasciare in rete altrettanto sole.
 La protezione del contatore non passa di qui e resta immediata.
+L'accensione invece non aspetta: provato sul simulatore il 15/11/2026, far
+reggere l'eccedenza 15 o 30 s prima di accendere dimezza le accensioni (da
+112 a 60 e 54 in nove giorni) ma lascia in rete l'1,6-1,9% del sole in piu'.
+
+Accensione e contatore: se in config c'e' la protezione del contatore
+(config['PROTEZIONE']), l'auto si accende solo se ci sta anche con la casa
+al picco degli ultimi dieci minuti (protezione_contatore.py, punto 3).
 
 Lavora su un oggetto wallbox con l'interfaccia di WallboxController:
 is_on, current_set_power, display_power, fase, pending_off_until,
@@ -128,6 +135,13 @@ class RegolatoreClassico:
 
         if not wallbox.is_on:
             if potenza_esportata > potenza_minima:
+                protezione = cfg.get('PROTEZIONE')
+                if protezione is not None and not protezione.spazio_per_accendere(sole, potenza_minima):
+                    self.log_raro('accensione_contatore',
+                                  f"[INFO] Non accendo: con la casa al picco degli ultimi minuti "
+                                  f"({protezione.casa_di_picco():.0f}W) l'auto al minimo supererebbe "
+                                  f"il contatore.", 300)
+                    return
                 # Si logga solo se turn_on ha davvero acceso: durante il
                 # cooldown la richiesta viene rifiutata
                 if wallbox.turn_on():

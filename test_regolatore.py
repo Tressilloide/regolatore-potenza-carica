@@ -198,6 +198,99 @@ class TestProtezione(unittest.TestCase):
         self.assertEqual(wb.current_set_power, 4300)              # 6300 - 2000
 
 
+class TestRiaccensione(unittest.TestCase):
+    """La sera del 12/11/2026: fornelli che attaccano e staccano, casa fra
+    4,5 e 6,5 kW, e l'auto riaccesa ogni due minuti per essere spenta subito."""
+
+    def protezione(self, orologio):
+        return ProtezioneContatore(config_base(), log=lambda m: None, orologio=orologio)
+
+    def test_spazio_con_il_picco_recente_della_casa(self):
+        orologio = Orologio()
+        p = self.protezione(orologio)
+        self.assertTrue(p.spazio_per_accendere(0, 1380))          # nessuna misura: non si blocca
+        p.aggiorna_fasi([5329, 0, 0], 0, False)
+        orologio.t += 120
+        p.aggiorna_fasi([4748, 0, 0], 0, False)                  # la casa e' scesa un attimo
+        self.assertEqual(p.casa_di_picco(), 5329)
+        self.assertFalse(p.spazio_per_accendere(64, 1380))        # 5329 + 1380 - 64 > 6600
+        self.assertTrue(p.spazio_per_accendere(3000, 1380))       # col sole ci starebbe
+        orologio.t += 601                                         # dieci minuti di casa tranquilla
+        p.aggiorna_fasi([4748, 0, 0], 0, False)
+        self.assertEqual(p.casa_di_picco(), 4748)
+        self.assertTrue(p.spazio_per_accendere(64, 1380))
+        # senza limite del contatore non c'e' niente da proteggere
+        p.config['LIMITE_CONTATORE'] = 0
+        p.aggiorna_fasi([9000, 0, 0], 0, False)
+        self.assertTrue(p.spazio_per_accendere(0, 1380))
+
+    def sera_col_forno(self, minuti, con_riserva):
+        """La sera del 15/11/2026: casa a 1300 W piu' un carico da 2600 W
+        acceso un minuto si' e uno no, modalita' Sole + rete con 5 kW.
+        Ritorna (prelievo massimo dopo i primi tre minuti, interventi)."""
+        orologio = Orologio()
+        cfg = config_base(MODALITA='misto', POTENZA_PRELEVABILE=5000)
+        cfg['PIANIFICATORE'], _ = nuovo_pianificatore(cfg, orologio=orologio)
+        p = ProtezioneContatore(cfg, log=lambda m: None, orologio=orologio)
+        if con_riserva:
+            cfg['PROTEZIONE'] = p
+        reg = RegolatoreClassico(cfg, log=lambda m: None, orologio=orologio)
+        wb = FintaWallbox(cfg, fase=0, setpoint=4700)
+        massimo = 0
+        for minuto in range(minuti):
+            casa = 1300 + (2600 if minuto % 2 else 0)
+            totale = casa + wb.current_set_power * wb.is_on
+            if minuto >= 3:
+                massimo = max(massimo, totale)
+            p.aggiorna_fasi([totale, 0, 0], wb.current_set_power if wb.is_on else 0, False)
+            if not p.controlla(wb, 0):
+                reg.passo(wb, sole=0, consumo=totale, casa=casa)
+            orologio.t += 60
+        return massimo, p.interventi
+
+    def test_carico_che_attacca_e_stacca(self):
+        # com'era: ogni due minuti oltre il limite, e la protezione che rincorre
+        massimo, interventi = self.sera_col_forno(30, con_riserva=False)
+        self.assertGreater(massimo, 8000)
+        self.assertGreater(interventi, 10)
+        # con la riserva: dopo il primo giro l'auto resta dove ci sta anche col forno acceso
+        massimo, interventi = self.sera_col_forno(30, con_riserva=True)
+        self.assertLessEqual(massimo, 6600)
+        self.assertLessEqual(interventi, 1)
+
+    def test_la_riserva_finisce_dieci_minuti_dopo_il_carico(self):
+        orologio = Orologio()
+        cfg = config_base(MODALITA='misto', POTENZA_PRELEVABILE=5000)
+        p = cfg['PROTEZIONE'] = ProtezioneContatore(cfg, log=lambda m: None, orologio=orologio)
+        p.aggiorna_fasi([3900, 0, 0], 0, False)
+        orologio.t += 60
+        p.aggiorna_fasi([1300, 0, 0], 0, False)
+        self.assertEqual(p.riserva_casa(), 2600)
+        self.assertEqual(prelevabile_effettivo(cfg, 1300), 6300 - 2600)
+        orologio.t += 601
+        p.aggiorna_fasi([1300, 0, 0], 0, False)
+        self.assertEqual(p.riserva_casa(), 0)
+        self.assertEqual(prelevabile_effettivo(cfg, 1300), 6300)
+
+    def test_il_regolatore_non_riaccende_subito(self):
+        orologio = Orologio()
+        cfg = config_base(MODALITA='misto', POTENZA_PRELEVABILE=4000)
+        cfg['PIANIFICATORE'], _ = nuovo_pianificatore(cfg, orologio=orologio)
+        p = cfg['PROTEZIONE'] = ProtezioneContatore(cfg, log=lambda m: None, orologio=orologio)
+        reg = RegolatoreClassico(cfg, log=lambda m: None, orologio=orologio)
+        wb = FintaWallbox(cfg, fase=0)
+        p.aggiorna_fasi([5329, 0, 0], 0, False)
+        orologio.t += 120
+        p.aggiorna_fasi([4748, 0, 0], 0, False)
+        # l'eccedenza basterebbe (6300 - 4748 = 1552 > 1380), ma due minuti fa la casa era a 5,3 kW
+        reg.passo(wb, sole=64, consumo=4748, casa=4748)
+        self.assertFalse(wb.is_on)
+        orologio.t += 601
+        p.aggiorna_fasi([4748, 0, 0], 0, False)
+        reg.passo(wb, sole=64, consumo=4748, casa=4748)
+        self.assertTrue(wb.is_on)
+
+
 class FintaWallbox:
     """Il minimo di WallboxController che serve a regolatori e protezione."""
 
@@ -942,7 +1035,7 @@ class TestServizio(unittest.TestCase):
             self.assertEqual(p['domani_kwh'], 18.0)
             self.assertEqual(client.get('/api/previsione').get_json()['domani_kwh'], 18.0)
             self.assertEqual(client.get('/api/data').get_json()['piano']['previsione']['fonte'], 'storico')
-            self.assertIn('Domani: 18.0 kWh', sw.testo_previsione())
+            self.assertIn('Domani: 18,0 kWh', sw.testo_previsione())
             # gli ultimi giorni della pagina vengono dalle stesse statistiche
             ultimi = client.get('/api/giorni').get_json()['giorni']
             self.assertEqual([g['solare_kwh'] for g in ultimi[:2]], [18.0, 18.0])

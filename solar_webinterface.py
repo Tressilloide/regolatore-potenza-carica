@@ -64,8 +64,11 @@ CONFIG = {
     # Si scelgono e si modificano dalla pagina; PRESET_ATTIVO e' l'indice.
     'PRESET': copy.deepcopy(PRESET_BASE),
     'PRESET_ATTIVO': 0,
-    # Regolazione calma: limita i cambi di potenza (regolatore_classico.py)
-    'REGOLAZIONE_CALMA': False,
+    # Regolazione calma: limita i cambi di potenza (regolatore_classico.py).
+    # Di serie accesa dal 15/11/2026: il 14, col sole pieno, senza calma ci
+    # sono stati 836 cambi di potenza, 404 dei quali erano un'inversione
+    # entro 30 secondi dal cambio prima.
+    'REGOLAZIONE_CALMA': True,
     'CALMA_SOGLIA_W': 500,
     'CALMA_INTERVALLO_S': 30,
     'RAPPORTO_SETTIMANALE': True,   # la domenica all'ora del riepilogo, su Telegram
@@ -786,11 +789,12 @@ def testo_previsione():
     if not p.get('fonte'):
         return "🌤️ Nessuna previsione: serve almeno un giorno di storico."
     fonte = ("dal meteo di Home Assistant" if p['fonte'] == 'meteo'
-             else "dalla media degli ultimi giorni (senza meteo)")
-    return (f"🌤️ *Sole previsto* ({fonte})\n\n"
-            f"Oggi, da adesso: {p['oggi_restante_kwh']} kWh, di cui {p['oggi_restante_auto_kwh']} per l'auto\n"
-            f"Domani: {p['domani_kwh']} kWh, di cui {p['domani_auto_kwh']} per l'auto\n"
-            f"_Una giornata serena ne dà circa {p['sereno_kwh']}._")
+             else "dalla media degli ultimi giorni, senza meteo")
+    n = lambda v: f"{v:.1f}".replace('.', ',')
+    return (f"🌤️ *Sole previsto*, {fonte}\n\n"
+            f"Oggi, da adesso: {n(p['oggi_restante_kwh'])} kWh, di cui {n(p['oggi_restante_auto_kwh'])} per l'auto\n"
+            f"Domani: {n(p['domani_kwh'])} kWh, di cui {n(p['domani_auto_kwh'])} per l'auto\n"
+            f"_Una giornata serena ne dà circa {n(p['sereno_kwh'])}._")
 
 # --- Statistiche per Home Assistant e rapporto settimanale ---------------------
 _fondo = {'t': 0.0, 'w': None}
@@ -3478,6 +3482,8 @@ def main():
     protezione_instance = ProtezioneContatore(
         CONFIG, log=log_msg,
         avvisa=lambda messaggio: notifica(messaggio, dedup_key='limite_contatore', min_intervallo=900))
+    # Il regolatore le chiede se c'e' spazio per accendere (picco recente della casa)
+    CONFIG['PROTEZIONE'] = protezione_instance
     if limite_regolazione(CONFIG) is None:
         log_msg("[CONFIG] Limite del contatore disattivato (LIMITE_CONTATORE = 0)")
     else:

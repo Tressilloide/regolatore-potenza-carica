@@ -20,7 +20,24 @@ massimo un minuto dopo, ed e' allora che si interviene. Il contatore non
 stacca all'istante: secondo i manuali dei contatori elettronici, oltre la
 potenza disponibile stacca in circa 2 minuti se la supera di oltre il 27%,
 altrimenti dopo circa 3 ore.
+
+3. Riserva per i carichi che attaccano e staccano (forno, piastre): sotto il
+   tetto si lascia libero lo spazio fra la casa di adesso e il suo picco
+   degli ultimi dieci minuti (ProtezioneContatore.riserva_casa), perche'
+   quel carico torna. Senza, a ogni campione con il carico staccato il
+   regolatore alzava l'auto di quanto il carico aveva liberato, e al minuto
+   dopo si era oltre il limite finche' la protezione non la riabbassava:
+   - 15/11/2026, 19:05-20:10: un carico da 2,6 kW su L1 acceso un minuto si' e
+     uno no; l'auto saliva a 4,7 kW e scendeva a 2,7 ogni due minuti, 45
+     interventi in un'ora, prelievo fino a 9,3 kW con un contatore da 6,6;
+   - 12/11/2026, 20:00: casa fra 4,5 e 6,5 kW, auto spenta dalla protezione e
+     riaccesa dal regolatore tre volte in dieci minuti, fino a 7,8 kW.
+   Per lo stesso motivo da spenta l'auto si riaccende solo se al minimo
+   starebbe sotto il limite anche con la casa al picco
+   (ProtezioneContatore.spazio_per_accendere).
 """
+import time
+from collections import deque
 
 
 def limite_regolazione(config):
@@ -53,6 +70,11 @@ def prelevabile_effettivo(config, deficit_casa):
     prelevabile = quota_auto(config, deficit_casa) + max(0.0, deficit_casa)
     tetto = limite_regolazione(config)
     if tetto is not None:
+        # Con la protezione (config['PROTEZIONE'], sul Pi c'e' sempre) sotto il
+        # tetto resta libera la riserva per i carichi che vanno e vengono
+        protezione = config.get('PROTEZIONE')
+        if protezione is not None:
+            tetto = max(0.0, tetto - protezione.riserva_casa())
         prelevabile = min(prelevabile, tetto)
     return prelevabile
 
@@ -91,10 +113,14 @@ class ProtezioneContatore:
     set_power(w, bypass), turn_off(force, urgente).
     """
 
-    def __init__(self, config, log=print, avvisa=None):
+    FINESTRA_PICCO_S = 600      # quanto indietro si guarda il picco della casa
+
+    def __init__(self, config, log=print, avvisa=None, orologio=time.time):
         self.config = config
         self.log = log
         self.avvisa = avvisa or (lambda messaggio: None)
+        self.ora = orologio
+        self.storia_casa = deque()      # (quando, casa in W) degli ultimi minuti
         self.casa = None        # consumo senza auto all'ultimo 'electricity' (W)
         self.auto = 0.0         # potenza stimata dell'auto in quell'istante
         self.setpoint = 0       # setpoint in quell'istante (0 se spenta)
@@ -109,6 +135,33 @@ class ProtezioneContatore:
         self.casa = sum(consumi) - self.auto
         self.setpoint = setpoint
         self.campione_nuovo = True
+        adesso = self.ora()
+        self.storia_casa.append((adesso, self.casa))
+        while self.storia_casa and adesso - self.storia_casa[0][0] > self.FINESTRA_PICCO_S:
+            self.storia_casa.popleft()
+
+    def casa_di_picco(self):
+        """Il consumo piu' alto della casa negli ultimi dieci minuti (W), o
+        None se non c'e' ancora nessuna misura."""
+        if self.casa is None:
+            return None
+        limite = self.ora() - self.FINESTRA_PICCO_S
+        return max([c for t, c in self.storia_casa if t >= limite] + [self.casa])
+
+    def riserva_casa(self):
+        """Di quanto la casa e' sotto il suo picco degli ultimi dieci minuti
+        (W): lo spazio da lasciare libero sotto il contatore."""
+        picco = self.casa_di_picco()
+        return 0.0 if picco is None else max(0.0, picco - self.casa)
+
+    def spazio_per_accendere(self, sole, minimo):
+        """True se l'auto, accesa al minimo, starebbe sotto il limite del
+        contatore anche con la casa al suo picco recente."""
+        limite = self.config.get('LIMITE_CONTATORE') or 0
+        picco = self.casa_di_picco()
+        if limite <= 0 or picco is None:
+            return True
+        return picco + minimo - sole <= limite
 
     def auto_adesso(self, setpoint):
         """L'auto non supera il setpoint attuale, e dalla misura e' salita al

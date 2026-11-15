@@ -234,10 +234,10 @@ class FintaWallbox:
 # ---------------------------------------------------------------------------
 # Algoritmi: classico (regolatore_classico.py) e PID (regolatore_pid.py)
 # ---------------------------------------------------------------------------
-def nuova_protezione(cfg):
+def nuova_protezione(cfg, orologio):
     if not cfg.get('PROTEZIONE_VELOCE', True):
         return None
-    return ProtezioneContatore(cfg, log=lambda m: None)
+    return ProtezioneContatore(cfg, log=lambda m: None, orologio=orologio)
 
 
 def protezione_fasi(protezione, wallbox, consumi):
@@ -252,8 +252,10 @@ class AlgoritmoClassico:
         self.solar_now = 0.0
         self.total_grid_load = 0.0
         self.house_load = 0.0
-        self.protezione = nuova_protezione(cfg)
-        self.reg = RegolatoreClassico(cfg, log=lambda m: None, orologio=orologio)
+        self.protezione = nuova_protezione(cfg, orologio)
+        # come sul Pi: il regolatore chiede alla protezione se c'e' spazio per accendere
+        self.reg = RegolatoreClassico(dict(cfg, PROTEZIONE=self.protezione), log=lambda m: None,
+                                      orologio=orologio)
 
     def pacchetto_solar(self, sole, exporting):
         self.solar_now = sole
@@ -279,7 +281,7 @@ class AlgoritmoPID:
     def __init__(self, cfg, wallbox, orologio):
         self.wb, self.ora = wallbox, orologio
         self.reg = RegolatorePID(cfg, log=lambda m: None)
-        self.protezione = nuova_protezione(cfg)
+        self.protezione = nuova_protezione(cfg, orologio)
 
     def _protetto(self, sole):
         if self.protezione is not None and self.protezione.controlla(self.wb, sole):
