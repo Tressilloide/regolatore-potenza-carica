@@ -292,7 +292,7 @@ lo stesso giorno.
   200 W. Dopo uno spegnimento aspetta 60 s prima di riaccendere.
 - **Filtri sui comandi:** non invia variazioni sotto `POTENZA_PROTEZIONE`
   (300 W), al massimo un comando ogni 5 s, e smorza le variazioni.
-- **Regolazione calma** (`REGOLAZIONE_CALMA`, spenta di serie; dalle
+- **Regolazione calma** (`REGOLAZIONE_CALMA`, accesa di serie dal 15/11/2026; dalle
   impostazioni della pagina, `/calma` su Telegram o l'interruttore in Home
   Assistant): limita i cambi di potenza. Con il sole che va e viene il
   classico corregge a ogni pacchetto (l'11/11/2026: sette cambi in 100 s,
@@ -302,7 +302,11 @@ lo stesso giorno.
   `CALMA_INTERVALLO_S` (30 s); i cali grossi (due volte la soglia) passano
   subito, e la protezione del contatore non ne è toccata. Sul simulatore, 9
   giorni: comandi da 9788 a 4567, sole in auto da 448,9 a 444,6 kWh (-1%),
-  prelievo in più invariato.
+  prelievo in più invariato. Dal vero, il 14/11/2026 senza calma: 836 cambi
+  di potenza in una giornata di sole, 404 dei quali erano un'inversione
+  entro 30 s dal cambio precedente. Ritardare anche l'accensione (15 o 30 s
+  di eccedenza prima di accendere) dimezza le accensioni ma costa un altro
+  1,6-1,9% di sole: provato e scartato.
 
 Limite noto: fra un pacchetto `electricity` e l'altro il classico lavora su un
 consumo vecchio fino a 60 s. Durante i 60 s al minimo resta al minimo anche se
@@ -341,6 +345,21 @@ Se supera 6600 W:
 - se anche al minimo si supererebbe 6600 W, viene **spenta**;
 - fino al pacchetto `electricity` successivo nessun algoritmo può rialzarla;
 - arriva una notifica ⚡ su Telegram.
+
+**Riserva per i carichi che attaccano e staccano** (dal 15/11/2026). Sotto
+il tetto di 6300 W resta libero lo spazio fra la casa di adesso e il suo
+picco degli ultimi dieci minuti: un forno o una piastra che staccano per un
+minuto tornano. Da spenta, l'auto si riaccende solo se al minimo starebbe
+sotto i 6600 W anche con la casa a quel picco. Dieci minuti dopo l'ultimo
+picco la riserva finisce e l'auto risale.
+
+Senza, il regolatore alzava l'auto a ogni campione con il carico staccato e
+la protezione la riabbassava al minuto dopo, quando il prelievo era già
+oltre. Il 15/11/2026, fra le 19:05 e le 20:10, con un carico da 2,6 kW
+acceso un minuto sì e uno no: 45 interventi in un'ora, prelievo a 8-9 kW a
+minuti alterni (fino a 9,3). Il 12/11 l'auto era stata spenta e riaccesa tre
+volte in dieci minuti. Il prezzo: dopo un picco di casa l'auto carica più
+piano per dieci minuti, ma solo quando si è vicini al limite del contatore.
 
 Il limite che resta è il sensore: un carico acceso in casa si vede fino a
 60 s dopo. Secondo i manuali dei contatori elettronici non è un problema. Il
