@@ -2750,14 +2750,16 @@ class ContatoriEnergia:
 
         log_msg(f"[SESSIONE] Terminata: {durata/60:.0f} min, {kwh:.2f} kWh ({origine})"
                 f"{f', {quota_fv:.0f}% da FV' if quota_fv is not None else ''}")
-        testo = (f"🔋 *Sessione di carica terminata*\n"
-                 f"⏱️ Durata: {durata/60:.0f} min\n"
-                 f"⚡ Energia: {kwh:.2f} kWh{'' if misurata else ' (stimata)'}\n")
-        if quota_fv is not None:
-            testo += f"🌱 Da fotovoltaico: {quota_fv:.0f}%\n"
-        if sessione['risparmio_eur'] > 0:
-            testo += f"💰 Risparmio stimato: {sessione['risparmio_eur']:.2f} €\n"
-        notifica(testo)
+        # Niente notifica per sessione: una carica vera si spezza in tante
+        # (nuvole, protezione del contatore) e ne arrivavano a raffica. Se ne
+        # manda una sola quando l'auto e' ferma da mezz'ora (avvisa_ricarica).
+        with STATO_LOCK:
+            r = _ricarica
+            if r['kwh'] == 0:
+                r['inizio'] = inizio
+            r['kwh'] += kwh
+            r['kwh_fv'] += kwh * (quota_fv or 0) / 100.0
+            r['fine'] = fine
 
     def riepilogo(self):
         eff = self.efficienza_carica()
@@ -3062,6 +3064,54 @@ def potenza_auto_per_i_conteggi(wb_power):
             and time.time() - colonnina.offline_dal > 120):
         return 0
     return wb_power
+
+
+# --- Notifiche: poche e utili ---------------------------------------------------
+# Il 15/11/2026 in una sera sono arrivati decine di messaggi: uno per ogni
+# intervento della protezione del contatore e uno per ogni pezzetto di carica.
+# Ora: una notifica per ricarica (a carica finita da mezz'ora), la protezione
+# avvisa solo se il prelievo e' pericoloso, e il resto va nel riepilogo delle 23.
+_ricarica = {'kwh': 0.0, 'kwh_fv': 0.0, 'inizio': 0.0, 'fine': 0.0}
+_contatore_oggi = {'giorno': '', 'interventi': 0, 'massimo': 0.0}
+PAUSA_FINE_RICARICA_S = 1800
+RICARICA_DA_NOTIFICARE_KWH = 1.0
+
+def avvisa_ricarica():
+    """Dal thread periodico: se l'auto non carica da mezz'ora, una notifica
+    sola per tutta la ricarica (le sessioni spezzate si sommano)."""
+    with STATO_LOCK:
+        r = dict(_ricarica)
+        in_corso = contatori_instance is not None and contatori_instance.sessione is not None
+        if r['kwh'] <= 0 or in_corso or time.time() - r['fine'] < PAUSA_FINE_RICARICA_S:
+            return
+        _ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0)
+    if r['kwh'] < RICARICA_DA_NOTIFICARE_KWH:
+        return
+    minuti = (r['fine'] - r['inizio']) / 60
+    durata = f"{minuti:.0f} min" if minuti < 90 else f"{minuti / 60:.1f} ore".replace('.', ',')
+    notifica(f"🔋 *Ricarica finita*: {r['kwh']:.1f} kWh in {durata}, ".replace('.', ',')
+             + f"{r['kwh_fv'] / r['kwh'] * 100:.0f}% dal sole.")
+
+def avviso_contatore(messaggio, prelievo=0):
+    """Intervento della protezione del contatore: si conta per il riepilogo
+    della sera, e si notifica solo se il prelievo e' oltre il 27% in piu'
+    (li' il contatore stacca in un paio di minuti), al massimo una volta l'ora."""
+    oggi = time.strftime('%Y-%m-%d')
+    if _contatore_oggi['giorno'] != oggi:
+        _contatore_oggi.update(giorno=oggi, interventi=0, massimo=0.0)
+    _contatore_oggi['interventi'] += 1
+    _contatore_oggi['massimo'] = max(_contatore_oggi['massimo'], prelievo)
+    if prelievo >= 1.27 * (CONFIG.get('LIMITE_CONTATORE') or 1e9):
+        notifica(messaggio, dedup_key='limite_contatore', min_intervallo=3600)
+
+def riga_contatore():
+    """Per il riepilogo della sera: quante volte e' intervenuta la protezione."""
+    c = _contatore_oggi
+    if c['giorno'] != time.strftime('%Y-%m-%d') or not c['interventi']:
+        return ""
+    volte = "1 intervento" if c['interventi'] == 1 else f"{c['interventi']} interventi"
+    return (f"\n\n⚡ Protezione del contatore: {volte}, "
+            + f"prelievo massimo {c['massimo'] / 1000:.1f} kW".replace('.', ','))
 
 
 def numero(testo):
@@ -3413,6 +3463,12 @@ def thread_periodico(wallbox):
         except Exception as e:
             log_msg(f"[ERRORE] limite in attesa: {e}")
 
+        # --- Ricarica finita da mezz'ora: una notifica sola ---
+        try:
+            avvisa_ricarica()
+        except Exception as e:
+            log_msg(f"[ERRORE] notifica ricarica: {e}")
+
         # --- Scadenza dell'obiettivo (anche senza pacchetti) ---
         try:
             if pianificatore_instance:
@@ -3444,7 +3500,8 @@ def thread_periodico(wallbox):
                     and riepilogo_inviato_il != oggi and contatori_instance):
                 riepilogo_inviato_il = oggi
                 if contatori_instance.wallbox_wh > 0 or contatori_instance.solare_wh > 0:
-                    notifica("📅 *Riepilogo giornaliero*\n\n" + contatori_instance.riepilogo_markdown())
+                    notifica("📅 *Riepilogo giornaliero*\n\n" + contatori_instance.riepilogo_markdown()
+                             + riga_contatore())
             # Alle 20 la previsione per domani, da confrontare poi col vero
             if ora_locale.tm_hour == 20 and previsione_salvata_il != oggi:
                 previsione_salvata_il = oggi
@@ -3481,7 +3538,7 @@ def main():
     log_msg(f"[CONFIG] Algoritmo di regolazione: {CONFIG['ALGORITMO']}")
     protezione_instance = ProtezioneContatore(
         CONFIG, log=log_msg,
-        avvisa=lambda messaggio: notifica(messaggio, dedup_key='limite_contatore', min_intervallo=900))
+        avvisa=avviso_contatore)
     # Il regolatore le chiede se c'e' spazio per accendere (picco recente della casa)
     CONFIG['PROTEZIONE'] = protezione_instance
     if limite_regolazione(CONFIG) is None:

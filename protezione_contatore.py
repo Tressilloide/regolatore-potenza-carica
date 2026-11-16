@@ -118,7 +118,9 @@ class ProtezioneContatore:
     def __init__(self, config, log=print, avvisa=None, orologio=time.time):
         self.config = config
         self.log = log
-        self.avvisa = avvisa or (lambda messaggio: None)
+        # avvisa(messaggio, prelievo): il prelievo in W, perche' chi avvisa
+        # possa decidere se l'intervento merita una notifica
+        self.avvisa = avvisa or (lambda messaggio, prelievo=0: None)
         self.ora = orologio
         self.storia_casa = deque()      # (quando, casa in W) degli ultimi minuti
         self.casa = None        # consumo senza auto all'ultimo 'electricity' (W)
@@ -210,5 +212,5 @@ class ProtezioneContatore:
         self.log(f"[CONTATORE] Prelievo {prelievo:.0f}W oltre il limite di {limite}W "
                  f"(casa {self.casa:.0f}W, sole {sole:.0f}W): {esito}")
         self.avvisa(f"⚡ Prelievo dalla rete {prelievo / 1000:.1f} kW, oltre il limite del "
-                    f"contatore ({limite / 1000:.1f} kW): {esito}.")
+                    f"contatore ({limite / 1000:.1f} kW): {esito}.", prelievo)
         return True

@@ -485,7 +485,15 @@ modifica, quindi il browser prende subito quelli nuovi).
 | `/limite <kWh>` | Limite di energia |
 | `/algoritmo [classico\|pid]`, `/pid ...` | Scelta e taratura dell'algoritmo |
 
-Notifiche automatiche:
+Notifiche automatiche (dal 16/11/2026 poche: prima in una sera ne arrivavano
+decine):
+
+- **Ricarica finita:** una sola per ricarica, quando l'auto è ferma da
+  mezz'ora, con kWh, durata e quota dal sole (le sessioni spezzate da nuvole
+  o protezione si sommano; sotto 1 kWh niente).
+- **Protezione del contatore:** solo se il prelievo supera il limite di oltre
+  il 27% (lì il contatore stacca in un paio di minuti), al massimo una
+  l'ora. Gli altri interventi si contano nel riepilogo delle 23.
 
 - **Avvio e riepilogo:** avvio del sistema, riepilogo alle 23; la domenica
   alla stessa ora anche il rapporto della settimana (si spegne dalle

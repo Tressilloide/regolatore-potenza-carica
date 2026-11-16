@@ -957,6 +957,33 @@ class TestServizio(unittest.TestCase):
         self.assertFalse(wb.is_on)
         self.assertFalse(sw.SYSTEM_STATE['WALLBOX_STATUS'])
 
+    def test_notifiche_poche(self):
+        inviate = []
+        sw._ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0)
+        sw._contatore_oggi.update(giorno='', interventi=0, massimo=0.0)
+        with mock.patch.object(sw, 'notifica', lambda m, *a, **k: inviate.append(m)):
+            # tre pezzi della stessa carica: nessuna notifica finche' non e' ferma da mezz'ora
+            adesso = time.time()
+            for inizio, minuti in ((adesso - 9000, 60), (adesso - 5000, 5), (adesso - 4000, 30)):
+                c = sw.contatori_instance
+                c.sessione = {'inizio': inizio, 'wh_stimati': minuti * 50.0, 'wh_fv': minuti * 25.0,
+                              'kwh_centralina': minuti * 0.05, 'misurata': False}
+                c.fine_sessione(fine=inizio + minuti * 60)
+            self.assertEqual(inviate, [])
+            sw.avvisa_ricarica()
+            self.assertEqual(len(inviate), 1)
+            self.assertIn('4,8 kWh', inviate[0])
+            self.assertIn('50% dal sole', inviate[0])
+            sw.avvisa_ricarica()
+            self.assertEqual(len(inviate), 1)              # una volta sola
+            # la protezione: quelli piccoli si contano e basta, quello pericoloso si notifica
+            sw.avviso_contatore('⚡ 7.0 kW', 7000)
+            sw.avviso_contatore('⚡ 7.6 kW', 7600)
+            self.assertEqual(len(inviate), 1)
+            sw.avviso_contatore('⚡ 9.1 kW', 9100)
+            self.assertEqual(inviate[-1], '⚡ 9.1 kW')
+            self.assertIn('3 interventi, prelievo massimo 9,1 kW', sw.riga_contatore())
+
     def test_colonnina_sparita_non_conta_energia(self):
         self.assertEqual(sw.potenza_auto_per_i_conteggi(3000), 3000)
         w = mock.Mock(offline_dal=None)
