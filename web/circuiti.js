@@ -333,19 +333,25 @@ function tabellaStoria() {
     });
 }
 
-/* tacche "tonde" dell'asse: ogni 10 minuti, ogni ora, ogni 3 ore da mezzanotte */
+/* tacche "tonde" dell'asse: ogni 10 minuti, ogni ora, ogni 3 ore da mezzanotte.
+   Per oggi si contano le ore dell'orologio: col cambio dell'ora il giorno
+   dura 23 o 25 ore e le tacche restano sulle ore giuste. */
 function tacche(d) {
     let passo = PERIODI[d.periodo].tacca;
-    if (d.periodo === 'oggi' && innerWidth < 480) passo = 6 * 3600;
-    const prima = d.periodo === 'oggi' ? d.inizio : Math.ceil(d.inizio / passo) * passo;
     const out = [];
-    for (let t = prima; t <= d.fine; t += passo) out.push({ value: t });
+    if (d.periodo === 'oggi') {
+        if (innerWidth < 480) passo = 6 * 3600;
+        for (let h = 0; h <= 24; h += passo / 3600) {
+            const t = new Date(d.inizio * 1000);
+            t.setHours(h, 0, 0, 0);
+            out.push({ value: t.getTime() / 1000 });
+        }
+        return out;
+    }
+    for (let t = Math.ceil(d.inizio / passo) * passo; t <= d.fine; t += passo) out.push({ value: t });
     return out;
 }
-function etichettaTacca(d, t) {
-    if (d.periodo === 'oggi') return String(Math.round((t - d.inizio) / 3600)).padStart(2, '0') + ':00';
-    return ora(t);
-}
+const etichettaTacca = (d, t) => d.periodo === 'oggi' && t >= d.fine ? '24:00' : ora(t);
 
 const mirino = {
     id: 'mirino',
