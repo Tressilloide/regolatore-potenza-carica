@@ -10,7 +10,8 @@ Home Assistant e in un archivio al minuto sul server di casa.
 Stato al 10 novembre 2026: sul Pi gira il branch `main`, con l'algoritmo
 **classico** attivo e la modalità di carica **Sole + rete**. Dal 28 novembre
 2026 la pagina mostra in alto la ricarica in corso, ha una vista sintetica e
-una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16).
+una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16), con
+il grafico di ogni circuito.
 
 ---
 
@@ -470,6 +471,7 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | `GET /api/storico?range=1h\|6h\|24h\|7g` | Storico per i grafici |
 | `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni. `/api/sessioni` ha anche `ultima_ricarica`, l'ultima ricarica intera ricavata dalle sessioni registrate |
 | `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
+| `GET /api/emporia/storia?canale=&periodo=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h` o `oggi`: punti `[inizio, W]` e statistiche, dallo storico di `emporia.py` (4.16) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
 | `POST /api/programma` | Salva il programma settimanale: `{"programma": [{"giorni": [0..6], "ora": "HH:MM", "kwh", "attivo"}, ...]}` (0 = lunedì) |
 | `GET /api/previsione` | Sole previsto ora per ora, oggi e domani (4.15) |
@@ -578,6 +580,7 @@ Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
 | `emporia.json` | Gli ultimi consumi dei circuiti, scritti da `emporia.py` ogni minuto (4.16) |
 | `emporia_token.json` | I token di accesso a Emporia (permessi 600) |
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
+| `emporia_storia/` | Lo storico al minuto di ogni canale, oggi e ieri, un file al giorno (4.16) |
 | `venv-emporia/` | L'ambiente Python di `emporia.py` (PyEmVue), separato da quello del regolatore |
 
 ### 4.15 Previsione del sole
@@ -694,10 +697,26 @@ Emporia Energy, e dal 28/11/2026 anche:
     MQTT.
   - Se il cloud non risponde riprova a 1, 2, 4... fino a 15 minuti, e scrive
     l'errore nel file lasciando gli ultimi numeri.
-- **Il regolatore non lo usa.** `solar_webinterface.py` legge soltanto
-  `emporia.json`, per la pagina (`/api/emporia`) e per `/emporia` su
-  Telegram. Se Emporia o il suo servizio si fermano, la ricarica non se ne
-  accorge.
+- **Lo storico per i grafici.** `emporia.py` tiene anche i valori di ogni
+  minuto di oggi e di ieri in `emporia_storia/AAAA-MM-GG.jsonl`.
+  - Una riga breve al minuto (circa 300 byte) aggiunta in coda: sulla scheda
+    SD del Pi non si riscrive mai un file intero. I file prima di ieri si
+    cancellano da soli.
+  - Il dato "ultimo minuto" del cloud è quello finito due minuti prima (provato:
+    alle 18:28 era quello delle 18:26). Per questo il giro è al secondo 15 di
+    ogni minuto, lontano dal cambio di minuto.
+  - **Recupero:** all'avvio e dopo ogni errore riempie dal grafico del cloud i
+    minuti che mancano da mezzanotte (o da 6 ore prima, se è prima). Sono 17
+    richieste ogni 12 ore da recuperare, perché il cloud dà al massimo 13 h
+    20 min di minuti per volta. Il giorno intero si recupera in circa 20 s.
+  - Nel recupero "non misurati" è il generale meno i circuiti che hanno il
+    dato. Emporia lascia vuoti i circuiti fermi a 0 W per ore, che quindi
+    contano zero. Nel grafico di quel circuito restano buchi, e la pagina dice
+    quanti minuti mancano.
+- **Il regolatore non lo usa.** `solar_webinterface.py` legge soltanto i
+  file: `emporia.json` per la pagina (`/api/emporia`) e per `/emporia` su
+  Telegram, lo storico per i grafici (`/api/emporia/storia`). Se Emporia o il
+  suo servizio si fermano, la ricarica non se ne accorge.
 - **Verso Home Assistant** `emporia.py` pubblica con una connessione MQTT
   sua (client `emporia-pi`, stesso utente `solare_pi` del `.env`), separata
   da quella del regolatore: se Emporia si ferma, la Colonnina in HA resta
@@ -723,6 +742,17 @@ Emporia Energy, e dal 28/11/2026 anche:
   generale meno i 16 circuiti: le linee senza sensore)
   e i kWh di oggi; poi i circuiti, ordinati per consumo adesso, per
   consumo di oggi o nell'ordine del quadro. Si aggiorna ogni 20 s.
+- **Grafico di un circuito.** Toccando un circuito, o i riquadri generale,
+  circuiti e non misurati, si apre il grafico della potenza.
+  - Si sceglie fra **1 ora**, **6 ore** e **Oggi**. Per 1 e 6 ore il grafico
+    usa la media di ogni minuto; per Oggi va da mezzanotte a mezzanotte, con
+    la media di ogni 5 minuti.
+  - Sopra il grafico ci sono adesso, media, picco (sempre sui minuti) ed
+    energia del periodo. Per Oggi i kWh sono quelli di Emporia, gli stessi
+    dell'elenco.
+  - I buchi nei dati restano buchi, e sotto c'è la tabella dei numeri.
+  - Il grafico si aggiorna ogni minuto e si chiude anche col tasto Indietro
+    del telefono. Il periodo scelto viene ricordato.
 - **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` del Pi.
 
 ```sh
@@ -734,6 +764,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now emporia.service
 
 journalctl -u emporia.service -n 20 -o cat      # cosa fa
 cat emporia.json                                # gli ultimi dati
+tail -n 2 emporia_storia/$(date +%F).jsonl      # gli ultimi minuti dello storico
 ```
 
 ---

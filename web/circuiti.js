@@ -304,7 +304,7 @@ function mostraStoria() {
     testo('g_adesso', watt(s.adesso_w));
     testo('g_media', watt(s.media_w));
     testo('g_picco', watt(s.picco_w));
-    testo('g_picco_quando', manca(s.picco_t) ? 'picco' : 'picco alle ' + ora(s.picco_t));
+    testo('g_picco_quando', manca(s.picco_t) || !(s.picco_w > 0) ? 'picco' : 'picco alle ' + ora(s.picco_t));
     testo('g_kwh', energia(s.kwh));
     testo('g_kwh_quando', PERIODI[d.periodo].quando);
     const vuoto = !d.punti.some(p => !manca(p[1]));
@@ -408,9 +408,10 @@ function disegnaGrafico() {
                      ticks: { color: col.testo3, font: { size: 11 }, maxRotation: 0, autoSkip: false,
                               callback: v => etichettaTacca(d, v) },
                      grid: { display: false }, border: { color: col.asse } },
-                y: { beginAtZero: true,
+                /* un circuito fermo a pochi W: asse almeno fino a 10 W, tacche intere */
+                y: { beginAtZero: true, suggestedMax: inKw ? undefined : 10,
                      title: { display: true, text: inKw ? 'kW' : 'W', color: col.testo3, font: { size: 11 } },
-                     ticks: { color: col.testo3, font: { size: 11 }, maxTicksLimit: 5,
+                     ticks: { color: col.testo3, font: { size: 11 }, maxTicksLimit: 5, precision: 0,
                               callback: v => inKw ? nf1.format(v / 1000) : nf0.format(v) },
                      grid: { color: col.griglia, drawTicks: false }, border: { display: false } },
             },
