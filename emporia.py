@@ -6,6 +6,8 @@ locale: i dati vanno solo al cloud di Emporia, quello dell'app Emporia Energy.
 Questo programma li riprende da li' con la libreria PyEmVue e:
   - scrive gli ultimi in emporia.json, che la pagina web mostra in /circuiti
     e il bot Telegram manda con /emporia;
+  - tiene lo storico al minuto di oggi e di ieri in emporia_storia/, per i
+    grafici della pagina (vedi Storia);
   - li pubblica su MQTT per Home Assistant (dispositivo "Emporia", con MQTT
     Discovery), che li usa anche nella dashboard Energia.
 
@@ -40,8 +42,16 @@ FILE_ENV = os.path.join(DIR_BASE, '.env')
 FILE_USCITA = os.path.join(DIR_BASE, 'emporia.json')
 FILE_TOKEN = os.path.join(DIR_BASE, 'emporia_token.json')   # token di accesso, rinnovati da PyEmVue
 FILE_GIORNO = os.path.join(DIR_BASE, 'emporia_giorno.json')  # massimi di oggi, vedi tieni_massimi()
+DIR_STORIA = os.path.join(DIR_BASE, 'emporia_storia')       # un file al giorno, vedi Storia
 
 INTERVALLO_S = 60          # potenza dei circuiti: media dell'ultimo minuto
+SECONDO_DEL_GIRO = 15      # si legge al secondo 15 di ogni minuto, lontano dal cambio di minuto
+# Il "minuto" che Emporia da' e' quello finito due minuti fa: provato il
+# 28/11/2026, alle 18:28:05, :30 e :50 era sempre quello delle 18:26, uguale
+# al grafico del cloud. Il minuto delle 18:27 era ancora incompleto.
+RITARDO_MINUTO_S = 120
+RECUPERO_PEZZO_S = 12 * 3600   # il cloud da' al massimo 13 h 20 min di minuti per richiesta
+FINESTRA_6H_S = 6 * 3600       # i grafici vanno fino a 6 ore indietro, oppure da mezzanotte
 GIORNO_OGNI_S = 120        # kWh di oggi per circuito
 ATTESA_MAX_S = 900         # dopo un errore si riprova a 1, 2, 4... fino a 15 minuti
 CANALE_GENERALE = '1,2,3'  # il sensore sul generale
@@ -103,12 +113,13 @@ def accedi(email, password):
     if os.path.exists(FILE_TOKEN):
         os.chmod(FILE_TOKEN, 0o600)
     # I nomi dei circuiti sono quelli dati nell'app (P2-Luci, Frigo...)
-    nomi, dispositivo = {}, ''
+    nomi, dispositivo, canali = {}, '', {}
     for d in vue.get_devices():
         dispositivo = dispositivo or d.device_name or ''
         for c in d.channels:
             nomi[(d.device_gid, c.channel_num)] = c.name
-    return vue, nomi, dispositivo
+            canali[(d.device_gid, c.channel_num)] = c      # per recuperare lo storico
+    return vue, nomi, dispositivo, canali
 
 
 def leggi_uso(vue, gids, scala):
@@ -191,6 +202,159 @@ def componi(nomi, dispositivo, minuto, istante, oggi, oggi_t):
         'circuiti': circuiti,
         'errore': None,
     }
+
+
+# --- Storico al minuto, per i grafici ----------------------------------------------
+
+def chiave_storia(numero):
+    """Il nome di un canale nello storico: 'generale', 'altro' o il numero."""
+    return {CANALE_GENERALE: 'generale', CANALE_NON_MISURATO: 'altro'}.get(numero, numero)
+
+
+def per_storia(letti):
+    """{(gid, canale): kWh nel minuto} -> {'generale': W, 'altro': W, '1': W...}.
+    I canali senza valore non si scrivono."""
+    valori = {}
+    for (gid, numero), valore in letti.items():
+        chiave = chiave_storia(numero)
+        if valore is not None and (chiave in ('generale', 'altro') or chiave.isdigit()):
+            valori[chiave] = watt(valore)
+    return valori
+
+
+def minuto_di(istante):
+    """Il minuto (inizio, epoch) a cui appartiene la lettura "ultimo minuto"
+    fatta all'istante dato. Vicino al cambio di minuto non si puo' sapere:
+    None, e quel minuto lo riempie il recupero."""
+    secondo = istante % 60
+    if secondo < 5 or secondo > 55:
+        return None
+    return int(istante // 60 * 60 - RITARDO_MINUTO_S)
+
+
+def mezzanotte(adesso):
+    t = time.localtime(adesso)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def giorno_di(t):
+    return time.strftime('%Y-%m-%d', time.localtime(t))
+
+
+class Storia:
+    """Lo storico al minuto di ogni canale, per i grafici di /circuiti.
+
+    Un file per giorno, emporia_storia/AAAA-MM-GG.jsonl, con una riga breve
+    aggiunta in coda ogni minuto: {"t": inizio del minuto, "w": {canale: W}}.
+    Sulla scheda SD del Pi si scrivono cosi' circa 300 byte al minuto, invece
+    di riscrivere ogni volta un file intero. Si tengono oggi e ieri: bastano
+    per il grafico di oggi e per le 6 ore a cavallo della mezzanotte.
+    Un minuto gia' scritto non si riscrive: chi legge tiene l'ultima riga."""
+
+    def __init__(self, cartella=DIR_STORIA, adesso=None):
+        self.cartella = cartella
+        self.minuti = set()
+        os.makedirs(cartella, exist_ok=True)
+        self.giorno = None
+        self.pulisci(time.time() if adesso is None else adesso)
+        for nome in sorted(os.listdir(cartella)):
+            if not nome.endswith('.jsonl'):
+                continue
+            percorso = os.path.join(cartella, nome)
+            with open(percorso, 'rb') as f:
+                contenuto = f.read()
+            if contenuto and not contenuto.endswith(b'\n'):
+                with open(percorso, 'ab') as f:        # riga lasciata a meta' da uno spegnimento
+                    f.write(b'\n')
+            for riga in contenuto.splitlines():
+                try:
+                    self.minuti.add(int(json.loads(riga)['t']))
+                except (ValueError, KeyError, TypeError):
+                    continue
+
+    def pulisci(self, adesso):
+        """Al cambio di giorno: via i file prima di ieri."""
+        oggi = giorno_di(adesso)
+        if oggi == self.giorno:
+            return
+        self.giorno = oggi
+        da_tenere = mezzanotte(mezzanotte(adesso) - 3600)       # mezzanotte di ieri
+        ieri = giorno_di(da_tenere)
+        for nome in os.listdir(self.cartella):
+            if nome.endswith('.jsonl') and nome[:-6] < ieri:
+                os.remove(os.path.join(self.cartella, nome))
+        self.minuti = {t for t in self.minuti if t >= da_tenere}
+
+    def aggiungi(self, punti):
+        """punti: {inizio del minuto: {canale: W}}. Ritorna quanti ne ha scritti."""
+        per_giorno = {}
+        for t in sorted(punti):
+            if t in self.minuti or not punti[t]:
+                continue
+            riga = json.dumps({'t': int(t), 'w': punti[t]}, separators=(',', ':'))
+            per_giorno.setdefault(giorno_di(t), []).append(riga + '\n')
+            self.minuti.add(int(t))
+        for giorno, righe in per_giorno.items():
+            with open(os.path.join(self.cartella, giorno + '.jsonl'), 'a', encoding='utf-8') as f:
+                f.writelines(righe)
+        return sum(len(r) for r in per_giorno.values())
+
+    def mancanti(self, adesso):
+        """I minuti che servono ai grafici e non ci sono: da mezzanotte (o da 6
+        ore fa, se e' prima) all'ultimo minuto che il cloud da' completo."""
+        inizio = int(min(mezzanotte(adesso), adesso - FINESTRA_6H_S) // 60 * 60)
+        fine = int(adesso // 60 * 60 - RITARDO_MINUTO_S)
+        return [t for t in range(inizio, fine + 1, 60) if t not in self.minuti]
+
+
+def recupera(vue, canali, inizio, fine, adesso=None):
+    """I minuti da `inizio` a `fine` (compresi) dal grafico del cloud, per il
+    generale e i circuiti: {t: {canale: W}}. "Non misurati" il grafico non ce
+    l'ha: e' il generale meno la somma dei circuiti, quando ci sono tutti."""
+    import datetime
+    from pyemvue.enums import Scale, Unit
+    adesso = time.time() if adesso is None else adesso
+    ultimo = min(fine, int(adesso // 60 * 60 - RITARDO_MINUTO_S))   # il minuto in corso e' incompleto
+    da_chiedere = {k: c for k, c in canali.items() if k[1] == CANALE_GENERALE or k[1].isdigit()}
+    circuiti = {chiave_storia(k[1]) for k in da_chiedere if k[1].isdigit()}
+    punti = {}
+    pezzo = inizio
+    while pezzo <= ultimo:
+        fine_pezzo = min(ultimo, pezzo + RECUPERO_PEZZO_S - 60)
+        da = datetime.datetime.fromtimestamp(pezzo, datetime.timezone.utc)
+        a = datetime.datetime.fromtimestamp(fine_pezzo + 60, datetime.timezone.utc)
+        for (gid, numero), canale in sorted(da_chiedere.items()):
+            uso, primo = vue.get_chart_usage(canale, da, a, scale=Scale.MINUTE.value, unit=Unit.KWH.value)
+            if not uso or primo is None:
+                continue
+            t0 = int(primo.timestamp() // 60 * 60)
+            for i, valore in enumerate(uso):
+                t = t0 + 60 * i
+                if valore is not None and inizio <= t <= ultimo:
+                    punti.setdefault(t, {})[chiave_storia(numero)] = watt(valore)
+        pezzo = fine_pezzo + 60
+    for valori in punti.values():
+        if 'generale' in valori and circuiti and valori.keys() >= circuiti:
+            valori['altro'] = valori['generale'] - sum(valori[c] for c in circuiti)
+    return punti
+
+
+def recupera_mancanti(vue, canali, storia, adesso):
+    """Riempie i buchi dello storico (avvio, cloud o rete fermi): una sola
+    finestra, dal primo minuto mancante all'ultimo, a pezzi di 12 ore."""
+    mancano = storia.mancanti(adesso)
+    if not mancano:
+        return 0
+    scritti = storia.aggiungi(recupera(vue, canali, mancano[0], mancano[-1], adesso))
+    log(f'Storico: recuperati dal cloud {scritti} minuti su {len(mancano)} mancanti '
+        f'(dalle {time.strftime("%d/%m %H:%M", time.localtime(mancano[0]))}).')
+    return scritti
+
+
+def attesa_giro(adesso):
+    """Secondi fino al prossimo SECONDO_DEL_GIRO di un minuto."""
+    prossimo = ((adesso - SECONDO_DEL_GIRO) // 60 + 1) * 60 + SECONDO_DEL_GIRO
+    return max(1.0, prossimo - adesso)
 
 
 # --- Home Assistant via MQTT ----------------------------------------------------
@@ -326,19 +490,40 @@ def main():
     return 0
 
 
+def aggiorna_storia(storia, vue, canali, minuto, istante, recupero):
+    """Lo storico non deve mai fermare il resto: un errore qui si scrive nel
+    journal e basta, il buco lo riempie il recupero al prossimo accesso."""
+    try:
+        storia.pulisci(istante)
+        t = minuto_di(istante)
+        if t is not None:
+            storia.aggiungi({t: per_storia(minuto)})
+        if recupero:
+            recupera_mancanti(vue, canali, storia, time.time())
+    except Exception as e:
+        log(f'Storico: {type(e).__name__}: {e}')
+
+
 def giro(email, password, mqtt, Scale):
     vue = None
     ultimo = {}
     giorno = leggi_json(FILE_GIORNO, {})
     oggi, oggi_t = {}, None
     attesa = INTERVALLO_S
+    try:
+        storia = Storia()
+    except OSError as e:            # i grafici non ci saranno, il resto si'
+        log(f'Storico non disponibile: {e}')
+        storia = None
+    da_recuperare = False
     while True:
         inizio = time.time()
         try:
             if vue is None:
-                vue, nomi, dispositivo = accedi(email, password)
+                vue, nomi, dispositivo, canali = accedi(email, password)
                 gids = sorted({gid for gid, _ in nomi})
                 log(f"Collegato a Emporia: {dispositivo or 'Vue'}, {len(nomi)} canali.")
+                da_recuperare = True        # all'avvio e dopo ogni errore
             if oggi_t is None or inizio - oggi_t >= GIORNO_OGNI_S:
                 letti, _ = leggi_uso(vue, gids, Scale.DAY.value)
                 oggi_t = time.time()
@@ -353,6 +538,9 @@ def giro(email, password, mqtt, Scale):
             if attesa != INTERVALLO_S:
                 log('Emporia risponde di nuovo.')
             attesa = INTERVALLO_S
+            if storia is not None:
+                aggiorna_storia(storia, vue, canali, minuto, istante or time.time(), da_recuperare)
+                da_recuperare = False
         except Exception as e:      # rete, cloud, credenziali: si riprova, piu' piano
             messaggio = f'{type(e).__name__}: {e}'
             log(f'Errore: {messaggio}. Riprovo fra {attesa} s.')
@@ -368,7 +556,7 @@ def giro(email, password, mqtt, Scale):
             time.sleep(attesa)
             attesa = min(ATTESA_MAX_S, attesa * 2)
             continue
-        time.sleep(max(5.0, INTERVALLO_S - (time.time() - inizio)))
+        time.sleep(attesa_giro(time.time()))
 
 
 if __name__ == '__main__':

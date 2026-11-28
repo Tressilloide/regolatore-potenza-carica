@@ -20,4 +20,5 @@ previsioni.jsonl
 emporia.json
 emporia_token.json
 emporia_giorno.json
+emporia_storia/
 venv-emporia/

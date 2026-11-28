@@ -162,6 +162,7 @@ FILE_STATISTICHE = os.path.join(DIR_BASE, 'statistiche_giorni.jsonl')
 FILE_PREVISIONI = os.path.join(DIR_BASE, 'previsioni.jsonl')
 # Scritto da emporia.py, un servizio a parte: qui lo si legge soltanto
 FILE_EMPORIA = os.path.join(DIR_BASE, 'emporia.json')
+DIR_EMPORIA_STORIA = os.path.join(DIR_BASE, 'emporia_storia')   # storico al minuto, lo scrive emporia.py
 
 # Stato condiviso per la Web UI e Telegram
 SYSTEM_STATE = {
@@ -1480,6 +1481,119 @@ def api_emporia():
     dati = leggi_json(FILE_EMPORIA, {})
     dati.update(success=True, attivo=bool(dati), adesso=time.time())
     return jsonify(dati)
+
+# Grafici di /circuiti: (durata, passo dei punti). 'oggi' va da mezzanotte.
+PERIODI_EMPORIA = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300)}
+RITARDO_EMPORIA_S = 120     # l'ultimo minuto completo nel cloud e' di due minuti fa
+_storia_emporia = {}        # percorso -> ((mtime, dimensione), {minuto: {canale: W}})
+
+def leggi_storia_emporia(giorno):
+    """I minuti di un giorno, dal file che scrive emporia.py (una riga JSON al
+    minuto). Si rilegge solo se il file e' cambiato; una riga rovinata si salta."""
+    percorso = os.path.join(DIR_EMPORIA_STORIA, giorno + '.jsonl')
+    try:
+        st = os.stat(percorso)
+    except OSError:
+        return {}
+    firma = (st.st_mtime_ns, st.st_size)
+    in_memoria = _storia_emporia.get(percorso)
+    if in_memoria and in_memoria[0] == firma:
+        return in_memoria[1]
+    minuti = {}
+    try:
+        with open(percorso, encoding='utf-8') as f:
+            for riga in f:
+                try:
+                    d = json.loads(riga)
+                    if isinstance(d.get('w'), dict):
+                        minuti[int(d['t'])] = d['w']
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return {}
+    if len(_storia_emporia) >= 3:       # bastano oggi e ieri
+        _storia_emporia.clear()
+    _storia_emporia[percorso] = (firma, minuti)
+    return minuti
+
+def mezzanotte_locale(t, giorni=0):
+    lt = time.localtime(t)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + giorni, 0, 0, 0, 0, 0, -1))
+
+def valore_emporia(valori, canale):
+    """W di un canale in un minuto; 'circuiti' e' la somma dei circuiti."""
+    if canale == 'circuiti':
+        circuiti = [v for k, v in valori.items() if k.isdigit() and isinstance(v, (int, float))]
+        return sum(circuiti) if circuiti else None
+    v = valori.get(canale)
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+def storia_emporia(canale, periodo, dati=None, adesso=None):
+    """Un canale in un periodo, pronto per il grafico: punti [inizio, W] (W
+    None dove manca il dato), al minuto per 1 e 6 ore, a medie di 5 minuti per
+    oggi. Le statistiche usano sempre i minuti. Per oggi i kWh sono quelli di
+    Emporia (gli stessi dell'elenco), se ci sono."""
+    adesso = time.time() if adesso is None else adesso
+    dati = dati or {}
+    durata, passo = PERIODI_EMPORIA[periodo]
+    ultimo = int(adesso // 60 * 60 - RITARDO_EMPORIA_S)
+    oggi = mezzanotte_locale(adesso)
+    minuti = dict(leggi_storia_emporia(time.strftime('%Y-%m-%d', time.localtime(oggi - 3600))))
+    minuti.update(leggi_storia_emporia(time.strftime('%Y-%m-%d', time.localtime(oggi))))
+    # l'ultimo minuto scritto: fra :00 e :15 il minuto nuovo non c'e' ancora
+    scritti = [t for t in minuti if t <= ultimo and valore_emporia(minuti[t], canale) is not None]
+    fine = max(scritti) if scritti and max(scritti) > ultimo - 600 else ultimo
+    if periodo == 'oggi':
+        inizio, asse = int(oggi), int(mezzanotte_locale(adesso, 1))
+    else:
+        inizio, asse = fine - durata + 60, fine
+    serie = [(t, valore_emporia(minuti.get(t, {}), canale)) for t in range(inizio, fine + 1, 60)]
+    if passo == 60:
+        punti = [[t, w] for t, w in serie]
+    else:
+        gruppi = {}
+        for t, w in serie:
+            gruppi.setdefault(inizio + (t - inizio) // passo * passo, []).append(w)
+        punti = []
+        for t, ws in sorted(gruppi.items()):
+            validi = [w for w in ws if w is not None]
+            punti.append([t, round(sum(validi) / len(validi)) if validi else None])
+    validi = [(t, w) for t, w in serie if w is not None]
+    stat = {'minuti': len(validi), 'minuti_attesi': len(serie), 'adesso_w': serie[-1][1] if serie else None,
+            'media_w': None, 'picco_w': None, 'picco_t': None,
+            'kwh': round(sum(w for _, w in validi) / 60000, 3) if validi else None}
+    if validi:
+        stat['media_w'] = round(sum(w for _, w in validi) / len(validi))
+        stat['picco_t'], stat['picco_w'] = max(validi, key=lambda x: x[1])
+    nome = {'generale': 'Generale', 'altro': 'Non misurati', 'circuiti': 'I 16 circuiti'}.get(canale)
+    circuiti = [c for c in dati.get('circuiti') or [] if isinstance(c, dict)]
+    voce = {'generale': dati.get('generale'), 'altro': dati.get('non_misurato')}.get(canale)
+    for c in circuiti:
+        if c.get('canale') == canale:
+            nome, voce = c.get('nome'), c
+    if periodo == 'oggi':
+        if canale == 'circuiti':
+            kwh_oggi = [c.get('kwh_oggi') for c in circuiti]
+            if kwh_oggi and all(isinstance(k, (int, float)) for k in kwh_oggi):
+                stat['kwh'] = round(sum(kwh_oggi), 3)
+        elif isinstance(voce, dict) and isinstance(voce.get('kwh_oggi'), (int, float)):
+            stat['kwh'] = voce['kwh_oggi']
+    return {'canale': canale, 'nome': nome or f'Circuito {canale}', 'periodo': periodo, 'passo': passo,
+            'inizio': inizio, 'fine': asse, 'ultimo': fine, 'punti': punti, 'statistiche': stat}
+
+@app.route('/api/emporia/storia')
+def api_emporia_storia():
+    """Il grafico di un circuito (o generale, non misurati, somma dei
+    circuiti) nell'ultima ora, nelle ultime 6 ore o da mezzanotte. Legge lo
+    storico che scrive emporia.py: qui niente cloud."""
+    canale = request.args.get('canale', '')
+    periodo = request.args.get('periodo', '1h')
+    canale_valido = canale in ('generale', 'altro', 'circuiti') or (canale.isdigit() and len(canale) <= 2)
+    if periodo not in PERIODI_EMPORIA or not canale_valido:
+        return jsonify(success=False, error='canale o periodo non validi'), 400
+    risposta = storia_emporia(canale, periodo, leggi_json(FILE_EMPORIA, {}))
+    risposta.update(success=True, adesso=time.time())
+    return jsonify(risposta)
 
 # Mappa nomi campo web -> chiavi CONFIG, cosi' la UI non conosce i nomi interni
 CAMPI_WEB = {

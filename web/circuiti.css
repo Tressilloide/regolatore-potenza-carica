@@ -5,11 +5,16 @@
 .sezioni-circuiti .riquadri-4 { margin-bottom: 0; }
 
 .circuiti { list-style: none; margin: 0; padding: 0; }
-.circuiti li {
+.circuiti li { border-bottom: 1px solid var(--bordo); }
+.circuiti li:last-child { border-bottom: 0; }
+/* ogni riga e' un bottone: apre il grafico. Lo sfondo al passaggio sborda di
+   8px per lato, cosi' il testo resta allineato al resto della scheda */
+.circuiti .riga {
     display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr) 6.2em; gap: 4px 14px; align-items: center;
-    padding: 9px 0; border-bottom: 1px solid var(--bordo); font-size: .88rem;
+    width: calc(100% + 16px); margin: 2px -8px; padding: 7px 8px; border: 0; border-radius: 10px;
+    background: transparent; color: inherit; text-align: left; font-size: .88rem; font-weight: 400;
 }
-.circuiti li:last-child { border-bottom: 0; padding-bottom: 0; }
+.circuiti .riga:hover, .circuiti .riga.scelto { background: color-mix(in srgb, var(--testo) 5%, transparent); }
 .circuiti .nome { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .circuiti .nome small { display: block; font-size: .72rem; font-weight: 450; color: var(--testo-3); }
 .circuiti .barra { height: 8px; }
@@ -19,8 +24,46 @@
 .circuiti li.fermo .nome, .circuiti li.fermo .valore { color: var(--testo-3); }
 .circuiti li.altro .barra > i { background: var(--neutro); }
 .circuiti li.altro .nome { color: var(--testo-2); font-style: italic; }
-.circuiti .vuoto { display: block; color: var(--testo-2); border: 0; }
+.circuiti .vuoto { display: block; color: var(--testo-2); border: 0; padding: 9px 0 0; font-size: .88rem; }
 @media (max-width: 520px) {
-    .circuiti li { grid-template-columns: minmax(0, 1fr) auto; }
+    .circuiti .riga { grid-template-columns: minmax(0, 1fr) auto; }
     .circuiti .barra { grid-column: 1 / -1; grid-row: 2; }
+}
+
+/* riquadri che aprono il grafico */
+.riquadro.apri { width: 100%; text-align: left; color: inherit; font-weight: 400; line-height: normal; }
+.riquadro.apri:hover, .riquadro.apri.scelto { border-color: var(--bordo-forte); }
+
+/* ---------- grafico di un canale ---------- */
+body:has(.dialogo[open]) { overflow: hidden; }
+.dialogo {
+    width: min(760px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px);
+    padding: 0; border: 1px solid var(--bordo); border-radius: var(--raggio); overflow: auto;
+    background: var(--superficie); color: var(--testo); box-shadow: 0 18px 60px rgba(0, 0, 0, .32);
+    overscroll-behavior: contain;
+}
+.dialogo::backdrop { background: rgba(11, 11, 11, .5); }
+.dialogo-corpo { display: grid; gap: 14px; padding: 18px; }
+.dialogo-testa { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.dialogo-titolo { min-width: 0; }
+.dialogo-titolo h2 { font-size: 1.12rem; font-weight: 660; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.dialogo-titolo .nota { margin-top: 3px; }
+.dialogo .b-icona { flex: none; }
+.dialogo .filtri { justify-self: start; }
+.dialogo #g_nota { margin-top: -6px; }
+.dialogo #g_nota:empty { display: none; }
+.dialogo .tabella-dati { margin-top: -4px; }
+.g-numeri { margin-bottom: 0; }
+.g-numeri .riquadro b { font-size: 1.08rem; }
+.grafico-circuito { height: 260px; transition: opacity .2s; }
+.grafico-circuito.carica { opacity: .55; }
+.g-vuoto { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--testo-2); font-size: .86rem; }
+@media (max-width: 520px) {
+    /* dal basso, a tutta larghezza, come i fogli delle app */
+    .dialogo {
+        width: 100%; max-height: 92dvh; margin: auto 0 0; border-bottom: 0;
+        border-radius: var(--raggio) var(--raggio) 0 0;
+    }
+    .dialogo-corpo { padding: 16px 14px calc(16px + env(safe-area-inset-bottom)); gap: 12px; }
+    .grafico-circuito { height: 220px; }
 }

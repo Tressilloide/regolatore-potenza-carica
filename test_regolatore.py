@@ -9,8 +9,10 @@ stato vanno in una cartella temporanea.
 import gzip
 import json
 import os
+import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -795,6 +797,84 @@ class TestEmporia(unittest.TestCase):
         self.assertEqual(d['cmps']['c12_w']['device_class'], 'power')
         self.assertEqual(d['cmps']['c1_w']['value_template'], "{{ value_json.get('c1_w') }}")
 
+    def test_minuto_per_lo_storico(self):
+        letti = {(7, '1,2,3'): 0.05, (7, 'Balance'): -0.001, (7, '3'): 0.001, (7, '4'): None, (7, 'TotalUsage'): 0.05}
+        self.assertEqual(emporia.per_storia(letti), {'generale': 3000, 'altro': -60, '3': 60})
+        minuto = time.mktime((2026, 11, 28, 18, 28, 0, 0, 0, -1))
+        # la lettura delle 18:30:15 e' il minuto delle 18:28 (vedi RITARDO_MINUTO_S)
+        self.assertEqual(emporia.minuto_di(minuto + 135), minuto)
+        self.assertIsNone(emporia.minuto_di(minuto + 178))      # vicino al cambio di minuto: non si sa
+        self.assertIsNone(emporia.minuto_di(minuto + 122))
+        # il giro si mette al secondo 15 di ogni minuto
+        self.assertEqual(emporia.attesa_giro(minuto + 18), 57)
+        self.assertEqual(emporia.attesa_giro(minuto + 10), 5)
+        self.assertEqual(emporia.attesa_giro(minuto + 15), 60)
+
+    def test_storia_su_file(self):
+        with tempfile.TemporaryDirectory() as cartella:
+            file_di = lambda giorno: os.path.join(cartella, giorno + '.jsonl')
+            adesso = time.mktime((2026, 11, 28, 18, 30, 15, 0, 0, -1))
+            with open(file_di('2026-11-20'), 'w') as f:
+                f.write('{"t": 1, "w": {}}\n')
+            t_ieri = int(time.mktime((2026, 11, 27, 23, 0, 0, 0, 0, -1)))
+            with open(file_di('2026-11-27'), 'w') as f:      # l'ultima riga lasciata a meta'
+                f.write(json.dumps({'t': t_ieri, 'w': {'1': 5}}) + '\n{"t": 17')
+            s = emporia.Storia(cartella, adesso=adesso)
+            self.assertFalse(os.path.exists(file_di('2026-11-20')))      # tiene solo oggi e ieri
+            self.assertEqual(s.minuti, {t_ieri})
+            t = emporia.minuto_di(adesso)
+            self.assertEqual(s.aggiungi({t: {'generale': 3000}, t - 60: {}}), 1)   # un minuto vuoto non si scrive
+            self.assertEqual(s.aggiungi({t: {'generale': 1}}), 0)                  # gia' scritto
+            with open(file_di('2026-11-28')) as f:
+                self.assertEqual([json.loads(r) for r in f], [{'t': t, 'w': {'generale': 3000}}])
+            s.aggiungi({t_ieri + 60: {'1': 6}})                  # nel file di ieri, dopo la riga chiusa
+            with open(file_di('2026-11-27')) as f:
+                righe = f.read().splitlines()
+            self.assertEqual(json.loads(righe[-1]), {'t': t_ieri + 60, 'w': {'1': 6}})
+            # mancano i minuti da mezzanotte, tranne quello scritto
+            mancano = s.mancanti(adesso)
+            self.assertEqual(mancano[0], int(time.mktime((2026, 11, 28, 0, 0, 0, 0, 0, -1))))
+            self.assertEqual(mancano[-1], t - 60)
+            self.assertNotIn(t, mancano)
+            # all'una di notte servono le 6 ore indietro: da ieri sera
+            notte = time.mktime((2026, 11, 29, 1, 0, 15, 0, 0, -1))
+            self.assertEqual(s.mancanti(notte)[0], int(time.mktime((2026, 11, 28, 19, 0, 0, 0, 0, -1))))
+            s.pulisci(time.mktime((2026, 11, 29, 0, 5, 0, 0, 0, -1)))
+            self.assertFalse(os.path.exists(file_di('2026-11-27')))
+            self.assertTrue(os.path.exists(file_di('2026-11-28')))
+            self.assertEqual(s.minuti, {t})
+
+    def test_recupero_dal_cloud(self):
+        valore = lambda v: types.SimpleNamespace(value=v)
+        enums = types.SimpleNamespace(Scale=types.SimpleNamespace(MINUTE=valore('1MIN')),
+                                      Unit=types.SimpleNamespace(KWH=valore('KilowattHours')))
+        kwh_al_minuto = {'1,2,3': 0.05, '1': 0.01, '2': 0.005}
+
+        class Vue:
+            chiamate = []
+
+            def get_chart_usage(self, canale, da, a, scale, unit):
+                self.chiamate.append((canale, da, a, scale))
+                n = int((a - da).total_seconds() // 60)
+                uso = [kwh_al_minuto[canale]] * n
+                if canale == '2':
+                    uso[0] = None                   # un minuto senza dato: niente "non misurati"
+                return uso, da
+
+        canali = {(7, '1,2,3'): '1,2,3', (7, '1'): '1', (7, '2'): '2', (7, 'Balance'): 'Balance'}
+        adesso = 1_800_000_015.0                    # al secondo 15 di un minuto
+        ultimo = int(adesso // 60 * 60 - 120)
+        inizio = ultimo - 20 * 3600
+        vue = Vue()
+        with mock.patch.dict(sys.modules, {'pyemvue': types.ModuleType('pyemvue'), 'pyemvue.enums': enums}):
+            punti = emporia.recupera(vue, canali, inizio, ultimo + 600, adesso)
+        self.assertEqual(len(vue.chiamate), 6)       # 20 ore: due pezzi da 12 ore, per 3 canali (non Balance)
+        self.assertEqual({c[3] for c in vue.chiamate}, {'1MIN'})
+        self.assertEqual((min(punti), max(punti)), (inizio, ultimo))     # il minuto in corso no
+        self.assertEqual(punti[inizio + 60], {'generale': 3000, '1': 600, '2': 300, 'altro': 2100})
+        self.assertEqual(punti[inizio], {'generale': 3000, '1': 600})
+        self.assertEqual(len(punti), 20 * 60 + 1)
+
 
 # ---------------------------------------------------------------------------
 try:
@@ -1299,6 +1379,56 @@ class TestServizio(unittest.TestCase):
         pagina = client.get('/').get_data(as_text=True)
         for id_ in ('btn_vista', 'id="ricarica"', 'href="/circuiti"', 'data-sintetica'):
             self.assertIn(id_, pagina)
+
+    def test_grafico_dei_circuiti(self):
+        cartella = os.path.join(self.cartella.name, 'emporia_storia')
+        os.makedirs(cartella)
+        adesso = time.mktime((2026, 11, 28, 18, 30, 20, 0, 0, -1))
+        ultimo = int(adesso // 60 * 60 - 120)            # 18:28, l'ultimo minuto completo
+        righe = []
+        for i in range(300):                             # 5 ore fino alle 18:28, con due minuti mancanti
+            if i not in (10, 11):
+                righe.append(json.dumps({'t': ultimo - 60 * i,
+                                         'w': {'generale': 1000 + i, '1': 100, '2': 50, 'altro': 850}}))
+        with open(os.path.join(cartella, '2026-11-28.jsonl'), 'w') as f:
+            f.write('\n'.join(righe) + '\nnon json\n{"t": 5')
+        client = sw.app.test_client()
+        with mock.patch.object(sw, 'DIR_EMPORIA_STORIA', cartella):
+            d = sw.storia_emporia('generale', '1h', {}, adesso)
+            self.assertEqual((d['nome'], d['passo'], d['inizio'], d['fine']), ('Generale', 60, ultimo - 3540, ultimo))
+            self.assertEqual(len(d['punti']), 60)
+            self.assertEqual(d['punti'][-1], [ultimo, 1000])
+            self.assertIsNone(d['punti'][-11][1])         # i buchi restano buchi
+            s = d['statistiche']
+            self.assertEqual((s['minuti'], s['minuti_attesi'], s['adesso_w']), (58, 60, 1000))
+            self.assertEqual((s['picco_w'], s['picco_t']), (1059, ultimo - 3540))
+            validi = [1000 + i for i in range(60) if i not in (10, 11)]
+            self.assertEqual(s['media_w'], round(sum(validi) / 58))
+            self.assertAlmostEqual(s['kwh'], sum(validi) / 60000, places=3)
+            self.assertEqual(sw.storia_emporia('circuiti', '1h', {}, adesso)['punti'][-1], [ultimo, 150])
+            # oggi: da mezzanotte, medie di 5 minuti; i kWh sono quelli di Emporia
+            dati = {'circuiti': [{'canale': '1', 'nome': 'Frigo', 'w': 100, 'kwh_oggi': 1.5}]}
+            d = sw.storia_emporia('1', 'oggi', dati, adesso)
+            mezzanotte = time.mktime((2026, 11, 28, 0, 0, 0, 0, 0, -1))
+            self.assertEqual((d['nome'], d['passo'], d['inizio']), ('Frigo', 300, mezzanotte))
+            self.assertEqual(d['fine'], time.mktime((2026, 11, 29, 0, 0, 0, 0, 0, -1)))
+            self.assertEqual(d['punti'][-1], [ultimo - 180, 100])          # 18:25-18:30
+            self.assertEqual(len(d['punti']), 18 * 12 + 6)
+            self.assertIsNone(d['punti'][0][1])
+            self.assertEqual(d['statistiche']['kwh'], 1.5)
+            for indirizzo in ('canale=../x&periodo=1h', 'canale=7&periodo=2h', 'periodo=1h'):
+                self.assertEqual(client.get('/api/emporia/storia?' + indirizzo).status_code, 400, indirizzo)
+            r = client.get('/api/emporia/storia?canale=7&periodo=6h').get_json()
+            self.assertTrue(r['success'])
+            self.assertEqual((r['nome'], len(r['punti'])), ('Circuito 7', 360))
+        with mock.patch.object(sw, 'DIR_EMPORIA_STORIA', os.path.join(self.cartella.name, 'non_esiste')):
+            d = sw.storia_emporia('altro', '6h', {}, adesso)
+            self.assertEqual(d['statistiche']['minuti'], 0)
+            self.assertIsNone(d['statistiche']['kwh'])
+            self.assertTrue(all(w is None for _, w in d['punti']))
+        pagina = client.get('/circuiti').get_data(as_text=True)
+        for pezzo in ('id="dialogo"', 'data-canale="generale"', 'chart.umd.min.js'):
+            self.assertIn(pezzo, pagina)
 
 
 if __name__ == '__main__':

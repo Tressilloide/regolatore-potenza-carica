@@ -43,12 +43,12 @@
         <section class="scheda" aria-labelledby="t_adesso">
             <div class="scheda-testa"><h2 id="t_adesso">Casa adesso</h2><span class="nota" id="eta"></span></div>
             <div class="riquadri riquadri-4">
-                <div class="riquadro"><b id="v_generale">--</b><span>sul generale</span></div>
-                <div class="riquadro"><b id="v_circuiti">--</b><span>nei 16 circuiti</span></div>
-                <div class="riquadro"><b id="v_altro">--</b><span>non misurati</span></div>
+                <button type="button" class="riquadro apri" data-canale="generale"><b id="v_generale">--</b><span>sul generale</span></button>
+                <button type="button" class="riquadro apri" data-canale="circuiti"><b id="v_circuiti">--</b><span>nei 16 circuiti</span></button>
+                <button type="button" class="riquadro apri" data-canale="altro"><b id="v_altro">--</b><span>non misurati</span></button>
                 <div class="riquadro"><b id="v_oggi">--</b><span>kWh oggi</span></div>
             </div>
-            <p class="nota">“Non misurati” è il generale meno i 16 circuiti: le linee senza sensore.</p>
+            <p class="nota">“Non misurati” è il generale meno i 16 circuiti: le linee senza sensore. Tocca un riquadro o un circuito per vederne il grafico.</p>
         </section>
 
         <section class="scheda" aria-labelledby="t_circuiti">
@@ -68,6 +68,43 @@
     <footer class="piede">Dati dal cloud Emporia, ogni minuto · <span id="piede_ora">--</span></footer>
 </div>
 
+<!-- Grafico di un circuito: si apre toccando una riga o un riquadro -->
+<dialog class="dialogo" id="dialogo" aria-labelledby="g_nome">
+    <div class="dialogo-corpo">
+        <div class="dialogo-testa">
+            <div class="dialogo-titolo">
+                <h2 id="g_nome">--</h2>
+                <p class="nota" id="g_sotto"></p>
+            </div>
+            <button type="button" class="b-icona" id="g_chiudi" aria-label="Chiudi il grafico" title="Chiudi">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            </button>
+        </div>
+        <div class="filtri" id="g_periodi" role="group" aria-label="Periodo del grafico">
+            <button type="button" data-p="1h">1 ora</button>
+            <button type="button" data-p="6h">6 ore</button>
+            <button type="button" data-p="oggi">Oggi</button>
+        </div>
+        <div class="riquadri riquadri-4 g-numeri">
+            <div class="riquadro"><b id="g_adesso">--</b><span>adesso</span></div>
+            <div class="riquadro"><b id="g_media">--</b><span>media</span></div>
+            <div class="riquadro"><b id="g_picco">--</b><span id="g_picco_quando">picco</span></div>
+            <div class="riquadro"><b id="g_kwh">--</b><span id="g_kwh_quando">kWh</span></div>
+        </div>
+        <div class="grafico grafico-circuito" id="g_area">
+            <canvas id="g_canvas" role="img" aria-label="Potenza del circuito nel tempo"></canvas>
+            <p class="g-vuoto" id="g_vuoto" hidden>Ancora nessun dato per questo periodo.</p>
+        </div>
+        <p class="nota" id="g_nota"></p>
+        <details class="tabella-dati">
+            <summary>Dati in tabella</summary>
+            <div class="tabella-scorri"><table id="g_tabella"></table></div>
+        </details>
+        <div class="suggerimento" id="suggerimento" hidden></div>
+    </div>
+</dialog>
+
+<script src="/static/vendor/chart.umd.min.js" defer></script>
 <script type="module" src="/static/circuiti.js?v=__V__"></script>
 </body>
 </html>
