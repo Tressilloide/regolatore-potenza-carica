@@ -15,3 +15,8 @@ backup_dati/
 .env.bak*
 statistiche_giorni.jsonl
 previsioni.jsonl
+
+# Emporia (servizio emporia.py): dati, token di accesso, ambiente Python suo
+emporia.json
+emporia_token.json
+venv-emporia/

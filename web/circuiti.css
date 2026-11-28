@@ -1,0 +1,26 @@
+/* Pagina Circuiti: solo cio' che manca ad app.css (colori, schede, riquadri,
+   filtri e avvisi arrivano da li'). */
+.pagina-stretta { max-width: 820px; }
+.sezioni-circuiti { display: grid; gap: 16px; }
+.sezioni-circuiti .riquadri-4 { margin-bottom: 0; }
+
+.circuiti { list-style: none; margin: 0; padding: 0; }
+.circuiti li {
+    display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr) 6.2em; gap: 4px 14px; align-items: center;
+    padding: 9px 0; border-bottom: 1px solid var(--bordo); font-size: .88rem;
+}
+.circuiti li:last-child { border-bottom: 0; padding-bottom: 0; }
+.circuiti .nome { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.circuiti .nome small { display: block; font-size: .72rem; font-weight: 450; color: var(--testo-3); }
+.circuiti .barra { height: 8px; }
+.circuiti .barra > i { background: var(--casa); }
+.circuiti .valore { text-align: right; font-weight: 640; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.circuiti .valore small { display: block; font-size: .72rem; font-weight: 450; color: var(--testo-2); }
+.circuiti li.fermo .nome, .circuiti li.fermo .valore { color: var(--testo-3); }
+.circuiti li.altro .barra > i { background: var(--neutro); }
+.circuiti li.altro .nome { color: var(--testo-2); font-style: italic; }
+.circuiti .vuoto { display: block; color: var(--testo-2); border: 0; }
+@media (max-width: 520px) {
+    .circuiti li { grid-template-columns: minmax(0, 1fr) auto; }
+    .circuiti .barra { grid-column: 1 / -1; grid-row: 2; }
+}

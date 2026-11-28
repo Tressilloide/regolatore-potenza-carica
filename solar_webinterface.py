@@ -160,6 +160,8 @@ FILE_STATO_ENERGIA = os.path.join(DIR_BASE, 'stato_energia.json')
 FILE_PIANO = os.path.join(DIR_BASE, 'pianificazione.json')
 FILE_STATISTICHE = os.path.join(DIR_BASE, 'statistiche_giorni.jsonl')
 FILE_PREVISIONI = os.path.join(DIR_BASE, 'previsioni.jsonl')
+# Scritto da emporia.py, un servizio a parte: qui lo si legge soltanto
+FILE_EMPORIA = os.path.join(DIR_BASE, 'emporia.json')
 
 # Stato condiviso per la Web UI e Telegram
 SYSTEM_STATE = {
@@ -1399,6 +1401,19 @@ def index():
 def pagina_statistiche():
     return servi_pagina('statistiche.html')
 
+@app.route('/circuiti')
+def pagina_circuiti():
+    return servi_pagina('circuiti.html')
+
+@app.route('/api/emporia')
+def api_emporia():
+    """Consumi dei circuiti di casa (sensori Emporia), come li ha scritti
+    emporia.py. Il regolatore non li usa: li legge dal file solo per la
+    pagina /circuiti, cosi' se Emporia si ferma la ricarica non se ne accorge."""
+    dati = leggi_json(FILE_EMPORIA, {})
+    dati.update(success=True, attivo=bool(dati), adesso=time.time())
+    return jsonify(dati)
+
 # Mappa nomi campo web -> chiavi CONFIG, cosi' la UI non conosce i nomi interni
 CAMPI_WEB = {
     'prelevabile': 'POTENZA_PRELEVABILE',
@@ -1463,7 +1478,9 @@ def get_data():
             # Dati letti direttamente dalla centralina
             'wb_desc': SYSTEM_STATE['WB_DESC'],
             'wb_status': SYSTEM_STATE['WB_STATUS'],
-            'wb_pcar': SYSTEM_STATE['WB_PCAR'],
+            # L'ultimo pcar letto resta li' anche a colonnina spenta dal quadro:
+            # la pagina diceva "L'auto carica a 1,4 kW" per tutta la sera.
+            'wb_pcar': potenza_auto_per_i_conteggi(SYSTEM_STATE['WB_PCAR']),
             'wb_energia_sessione': round(SYSTEM_STATE['WB_ENERGIA_SESSIONE'], 2),
             'wb_energia_misurata': SYSTEM_STATE['WB_ENERGIA_MISURATA'],
             'wb_tempo_sessione': SYSTEM_STATE['WB_TEMPO_SESSIONE'],
@@ -1513,6 +1530,7 @@ def get_data():
         'config': configurazione,
         'status': stato,
         'energia': contatori_instance.riepilogo() if contatori_instance else {},
+        'ricarica': ricarica_in_corso(),
         'piano': piano,
         'logs': righe,
         'log_seq': seq,
@@ -1774,7 +1792,8 @@ def get_sessioni():
         quante = max(1, min(200, int(request.args.get('quante', 10))))
     except (TypeError, ValueError):
         quante = 10
-    sessioni = list(reversed(leggi_sessioni(quante)))
+    registrate = leggi_json(FILE_SESSIONI, [])
+    sessioni = list(reversed(registrate[-quante:]))
     in_corso = None
     if contatori_instance and contatori_instance.inizio_carica:
         adesso = time.time()
@@ -1788,7 +1807,10 @@ def get_sessioni():
             'kwh_da_collegamento': round(totale, 2),
             'misurata': bool(SYSTEM_STATE.get('WB_ENERGIA_MISURATA')),
         }
-    return jsonify({'success': True, 'sessioni': sessioni, 'in_corso': in_corso})
+    # L'ultima ricarica intera (pezzi separati da meno di mezz'ora), per
+    # la parte in alto della pagina quando non ce n'e' una in corso.
+    return jsonify({'success': True, 'sessioni': sessioni, 'in_corso': in_corso,
+                    'ultima_ricarica': ultima_ricarica(registrate[-50:])})
 
 @app.route('/api/init_wallbox', methods=['POST'])
 def force_init_wallbox():
@@ -2759,6 +2781,7 @@ class ContatoriEnergia:
                 r['inizio'] = inizio
             r['kwh'] += kwh
             r['kwh_fv'] += kwh * (quota_fv or 0) / 100.0
+            r['secondi'] = r.get('secondi', 0.0) + durata
             r['fine'] = fine
 
     def riepilogo(self):
@@ -3071,7 +3094,7 @@ def potenza_auto_per_i_conteggi(wb_power):
 # intervento della protezione del contatore e uno per ogni pezzetto di carica.
 # Ora: una notifica per ricarica (a carica finita da mezz'ora), la protezione
 # avvisa solo se il prelievo e' pericoloso, e il resto va nel riepilogo delle 23.
-_ricarica = {'kwh': 0.0, 'kwh_fv': 0.0, 'inizio': 0.0, 'fine': 0.0}
+_ricarica = {'kwh': 0.0, 'kwh_fv': 0.0, 'inizio': 0.0, 'fine': 0.0, 'secondi': 0.0}
 _contatore_oggi = {'giorno': '', 'interventi': 0, 'massimo': 0.0}
 PAUSA_FINE_RICARICA_S = 1800
 RICARICA_DA_NOTIFICARE_KWH = 1.0
@@ -3084,13 +3107,85 @@ def avvisa_ricarica():
         in_corso = contatori_instance is not None and contatori_instance.sessione is not None
         if r['kwh'] <= 0 or in_corso or time.time() - r['fine'] < PAUSA_FINE_RICARICA_S:
             return
-        _ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0)
+        _ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0, secondi=0.0)
     if r['kwh'] < RICARICA_DA_NOTIFICARE_KWH:
         return
     minuti = (r['fine'] - r['inizio']) / 60
     durata = f"{minuti:.0f} min" if minuti < 90 else f"{minuti / 60:.1f} ore".replace('.', ',')
     notifica(f"🔋 *Ricarica finita*: {r['kwh']:.1f} kWh in {durata}, ".replace('.', ',')
              + f"{r['kwh_fv'] / r['kwh'] * 100:.0f}% dal sole.")
+
+
+# --- La ricarica in alto nella pagina ---------------------------------------------
+# Per chi usa l'auto una ricarica e' una sola anche se il servizio la registra
+# in piu' pezzi (nuvole, protezione del contatore): vale la stessa regola della
+# notifica "Ricarica finita", pezzi separati da meno di PAUSA_FINE_RICARICA_S.
+
+def descrivi_ricarica(stato, inizio, fine, secondi_carica, kwh, kwh_sole, adesso=None):
+    """I numeri di una ricarica come li mostra la pagina. stato: 'in_carica',
+    'in_pausa' (auto collegata, ferma da meno di mezz'ora) o 'finita'."""
+    adesso = adesso or time.time()
+    fino_a = adesso if stato == 'in_carica' else fine
+    kwh_sole = max(0.0, min(kwh, kwh_sole))
+    return {
+        'stato': stato,
+        'inizio': inizio,
+        'fine': None if stato == 'in_carica' else fine,
+        'minuti': round(max(0.0, fino_a - inizio) / 60),
+        'minuti_carica': round(secondi_carica / 60),
+        'minuti_pausa': round(max(0.0, adesso - fine) / 60) if stato == 'in_pausa' else 0,
+        'kwh': round(kwh, 2),
+        'kwh_sole': round(kwh_sole, 2),
+        'quota_sole': round(kwh_sole / kwh * 100, 1) if kwh >= 0.01 else None,
+        'costo_rete_eur': round((kwh - kwh_sole) * CONFIG['PREZZO_ACQUISTO'], 2),
+        'potenza_media': round(kwh * 1000 / (secondi_carica / 3600)) if secondi_carica >= 60 else None,
+    }
+
+def ricarica_in_corso(adesso=None):
+    """La ricarica in corso, in pausa o finita da meno di mezz'ora: i pezzi
+    gia' chiusi (_ricarica) piu' la sessione aperta. Solo dati in memoria,
+    perche' la pagina la chiede ogni 2 s. None se non ce n'e' nessuna: allora
+    la pagina mostra l'ultima, da /api/sessioni."""
+    adesso = adesso or time.time()
+    with STATO_LOCK:
+        r = dict(_ricarica)
+        c = contatori_instance
+        aperta = dict(c.sessione) if c is not None and c.sessione is not None else None
+        kwh_aperta = c.kwh_sessione() if aperta else 0.0
+        collegata = bool(wallbox_instance is not None and wallbox_instance.auto_collegata
+                         and SYSTEM_STATE['CENTRALINA_ONLINE'])
+    chiusi = r['kwh'] > 0
+    if aperta and chiusi and aperta['inizio'] - r['fine'] >= PAUSA_FINE_RICARICA_S:
+        chiusi = False      # pezzi di una ricarica precedente, non ancora azzerati
+    if not aperta and (not chiusi or adesso - r['fine'] >= PAUSA_FINE_RICARICA_S):
+        return None
+    kwh, kwh_sole, secondi = (r['kwh'], r['kwh_fv'], r.get('secondi', 0.0)) if chiusi else (0.0, 0.0, 0.0)
+    if aperta:
+        quota = aperta['wh_fv'] / aperta['wh_stimati'] if aperta['wh_stimati'] > 0 else 0.0
+        kwh += kwh_aperta
+        kwh_sole += kwh_aperta * min(1.0, quota)
+        secondi += max(0.0, adesso - aperta['inizio'])
+        inizio = r['inizio'] if chiusi else aperta['inizio']
+        return descrivi_ricarica('in_carica', inizio, adesso, secondi, kwh, kwh_sole, adesso)
+    return descrivi_ricarica('in_pausa' if collegata else 'finita',
+                             r['inizio'], r['fine'], secondi, kwh, kwh_sole, adesso)
+
+def ultima_ricarica(sessioni):
+    """L'ultima ricarica chiusa, dalle sessioni registrate (dalla piu' vecchia
+    alla piu' recente): le ultime separate da meno di PAUSA_FINE_RICARICA_S."""
+    gruppo = []
+    for s in reversed(sessioni):
+        if not isinstance(s, dict) or 'inizio' not in s or 'fine' not in s:
+            continue
+        if gruppo and gruppo[0]['inizio'] - s['fine'] >= PAUSA_FINE_RICARICA_S:
+            break
+        gruppo.insert(0, s)
+    if not gruppo:
+        return None
+    kwh = sum(s.get('kwh') or 0 for s in gruppo)
+    kwh_sole = sum((s.get('kwh') or 0) * (s.get('quota_fv') or 0) / 100 for s in gruppo)
+    secondi = sum(max(0, s['fine'] - s['inizio']) for s in gruppo)
+    return descrivi_ricarica('finita', gruppo[0]['inizio'], gruppo[-1]['fine'], secondi, kwh, kwh_sole)
 
 def avviso_contatore(messaggio, prelievo=0):
     """Intervento della protezione del contatore: si conta per il riepilogo

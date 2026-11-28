@@ -8,7 +8,9 @@ contatore. Si controlla da una pagina web e da Telegram, e i dati finiscono in
 Home Assistant e in un archivio al minuto sul server di casa.
 
 Stato al 10 novembre 2026: sul Pi gira il branch `main`, con l'algoritmo
-**classico** attivo e la modalità di carica **Sole + rete**.
+**classico** attivo e la modalità di carica **Sole + rete**. Dal 28 novembre
+2026 la pagina mostra in alto la ricarica in corso, ha una vista sintetica e
+una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16).
 
 ---
 
@@ -138,7 +140,7 @@ File principali:
 | File | Cosa contiene |
 |---|---|
 | `solar_webinterface.py` | Il servizio: lettura del sensore, colonnina, API della pagina web, bot Telegram, storico, sessioni |
-| `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14) |
+| `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`), i circuiti (`circuiti.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14, 4.16) |
 | `previsione.py` | Previsione del sole dalle statistiche e dal meteo di Home Assistant (4.15). Senza dipendenze esterne |
 | `homeassistant/previsione_meteo.yaml` | Pacchetto per Home Assistant che manda al Pi le nuvole previste (4.15) |
 | `statistiche.py` | Statistiche di lungo periodo: dai campioni al minuto ai numeri della pagina Statistiche (4.14). Senza dipendenze esterne |
@@ -148,6 +150,7 @@ File principali:
 | `pianificatore.py` | Modalità di carica e obiettivo kWh: decide la quota di rete per l'auto (4.4). Senza dipendenze esterne |
 | `test_regolatore.py` | Test automatici (sezione 6) |
 | `ponte_mqtt.py` | Invio dei dati al server (Home Assistant e archivio) |
+| `emporia.py`, `emporia.service` | Consumi dei circuiti di casa dal cloud Emporia: un servizio a parte, col suo ambiente Python (4.16) |
 | `simulatore_regolatore.py` | Prova gli algoritmi sul PC con i dati veri (sezione 7) |
 | `API_CENTRALINA.md` | Come funziona la colonnina, ricavato dal suo firmware |
 | `comandi.txt` | Comandi utili da lanciare sul Pi |
@@ -409,7 +412,25 @@ aggiunge distacchi a quelli che la casa farebbe da sola.
 `web/` (prima era una stringa dentro `solar_webinterface.py`) e non carica
 nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 
-- **Scena 3D** in alto: la casa con i pannelli, la colonnina, l'auto e il
+- **Ricarica**, in alto, sopra tutto (dal 28/11/2026):
+  - Una ricarica è l'insieme dei pezzi di sessione separati da meno di
+    mezz'ora (nuvole, protezione del contatore), con la stessa regola della
+    notifica "Ricarica finita" su Telegram. Si vede "in corso", "in pausa"
+    (auto collegata, ferma da meno di mezz'ora) oppure l'ultima finita, con
+    giorno e orari.
+  - I numeri: kWh in auto, potenza adesso (a ricarica finita la potenza
+    media), durata e tempo effettivo di carica, quota dal sole con i kWh,
+    costo dell'energia presa dalla rete (`PREZZO_ACQUISTO`). Sotto, una
+    barra sole/rete.
+  - Se c'è un obiettivo o un limite di energia sulla colonnina, una
+    seconda barra dice quanto manca.
+  - Accanto al titolo lo stato dell'auto adesso: in carica, collegata,
+    colonnina spenta, nessuna auto.
+- **Vista sintetica** (pulsante "Sintetica" in alto a destra): una colonna
+  sola con la ricarica, i flussi in quattro riquadri (la scena 3D si ferma),
+  le modalità di carica e i numeri di oggi. La scelta resta nel browser;
+  ripremendo il pulsante si torna alla pagina completa.
+- **Scena 3D**: la casa con i pannelli, la colonnina, l'auto e il
   palo della rete.
   - Le palline lungo i cavi sono i flussi veri: quante e quanto veloci
     dipende dai watt; sulla linea della rete il verso dice se si preleva o
@@ -445,9 +466,10 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | Indirizzo | Cosa fa |
 |---|---|
 | `GET /` e `GET /static/...` | La pagina e i suoi file (`web/`) |
-| `GET /api/data` | Stato attuale e configurazione, ogni 2 s. Con `storia=0` senza l'ultima ora di storico, con `log_da=N` solo le righe di registro dopo la numero N |
+| `GET /api/data` | Stato attuale e configurazione, ogni 2 s. Con `storia=0` senza l'ultima ora di storico, con `log_da=N` solo le righe di registro dopo la numero N. `ricarica`: la ricarica in corso, in pausa o finita da meno di mezz'ora, altrimenti `null`. `wb_pcar` vale 0 quando la colonnina non risponde da più di 2 minuti |
 | `GET /api/storico?range=1h\|6h\|24h\|7g` | Storico per i grafici |
-| `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni |
+| `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni. `/api/sessioni` ha anche `ultima_ricarica`, l'ultima ricarica intera ricavata dalle sessioni registrate |
+| `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
 | `POST /api/programma` | Salva il programma settimanale: `{"programma": [{"giorni": [0..6], "ora": "HH:MM", "kwh", "attivo"}, ...]}` (0 = lunedì) |
 | `GET /api/previsione` | Sole previsto ora per ora, oggi e domani (4.15) |
@@ -552,6 +574,9 @@ Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
 | `pianificazione.json` | Obiettivo in corso |
 | `stato_energia.json` | Contatori di oggi, per ripartire dopo un riavvio |
 | `venv/` | L'ambiente Python del servizio |
+| `emporia.json` | Gli ultimi consumi dei circuiti, scritti da `emporia.py` ogni minuto (4.16) |
+| `emporia_token.json` | I token di accesso a Emporia (permessi 600) |
+| `venv-emporia/` | L'ambiente Python di `emporia.py` (PyEmVue), separato da quello del regolatore |
 
 ### 4.15 Previsione del sole
 
@@ -636,6 +661,47 @@ scp /tmp/statistiche_giorni.jsonl pi:solar/regolatore-potenza-carica/
 `TZ` serve perché il server è in UTC e i giorni sono quelli di casa. Se due
 file coprono lo stesso minuto vale il primo elencato. Il servizio rilegge
 il file da solo, non serve riavviarlo.
+
+### 4.16 Circuiti di casa (Emporia)
+
+In casa c'è un **Emporia Vue 2** (dispositivo "Cristelli", 192.168.1.181)
+con 16 sensori sulle linee del quadro (P2-Luci, PT-Prese, Frigo,
+Lavastoviglie, PompaFV...) più quello sul generale. Si vede dall'app
+Emporia Energy, e dal 28/11/2026 nella pagina `/circuiti` del Pi (pulsante
+con la spina in alto nel pannello).
+
+- **Niente dati in rete locale.** A differenza del sensore OWL il Vue non
+  trasmette nulla in casa: niente multicast, nessuna porta aperta, niente
+  mDNS. Emporia stessa dice che nessun suo prodotto ha un accesso locale
+  (marzo 2026). L'unica strada senza toccare il dispositivo è il cloud, con
+  le credenziali dell'app; l'altra sarebbe riprogrammarlo con ESPHome, ma
+  si perderebbe l'app.
+- **Un servizio a parte.** `emporia.py` gira come `emporia.service`, con il
+  suo ambiente Python (`venv-emporia/`, con PyEmVue) e con priorità bassa e
+  un tetto di memoria (200 MB). Ogni minuto chiede al cloud la potenza
+  media dell'ultimo minuto di ogni circuito, ogni 5 minuti i kWh di oggi, e
+  scrive tutto in `emporia.json` (scrittura atomica). Se il cloud non
+  risponde riprova a 1, 2, 4... fino a 15 minuti e scrive l'errore nel
+  file, lasciando gli ultimi numeri.
+- **Il regolatore non lo usa.** `solar_webinterface.py` legge soltanto
+  `emporia.json` per la pagina (`/api/emporia`). Se Emporia o il suo
+  servizio si fermano, la ricarica non se ne accorge.
+- **La pagina** mostra generale, somma dei circuiti, "non misurati" (il
+  generale meno i 16 circuiti: le linee senza sensore, colonnina compresa)
+  e i kWh di oggi; poi i circuiti, ordinati per consumo adesso, per
+  consumo di oggi o nell'ordine del quadro. Si aggiorna ogni 20 s.
+- **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` del Pi.
+
+```sh
+# sul Pi, la prima volta (o dopo aver cambiato emporia.service)
+cd /home/tressilloide/solar/regolatore-potenza-carica
+python3 -m venv venv-emporia && ./venv-emporia/bin/pip install pyemvue
+sudo cp emporia.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now emporia.service
+
+journalctl -u emporia.service -n 20 -o cat      # cosa fa
+cat emporia.json                                # gli ultimi dati
+```
 
 ---
 
@@ -761,6 +827,8 @@ Home Assistant 2025.11 in Docker, configurazione in
 ### 5.5 Credenziali (dove stanno, mai qui)
 
 - Bot Telegram e utente MQTT del Pi (`solare_pi`): nel `.env` del Pi.
+- Account dell'app Emporia Energy (`EMPORIA_EMAIL`, `EMPORIA_PASSWORD`): nel
+  `.env` del Pi; i token che ne ricava `emporia.py` in `emporia_token.json`.
 - Utente MQTT dei servizi del server (`solare_archivio`): in
   `/etc/solare/mosquitto_sub` e `/etc/solare/mosquitto_pub` (permessi 600).
 - Utenti di Mosquitto: `password.txt` del container Mosquitto.
@@ -856,6 +924,9 @@ Da sapere sul clone del server:
   GitHub (`origin`, via SSH) funziona.
 - **Configurazione sul server:** la descrizione completa è in
   `/mnt/nas-hdd/backups/SERVER.md`, capitoli 13 e 17.
+
+Se cambia `emporia.py` va riavviato il suo servizio, a parte:
+`sudo systemctl restart emporia.service`. Il regolatore no.
 
 Dopo un riavvio:
 

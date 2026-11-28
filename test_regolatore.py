@@ -20,6 +20,7 @@ from previsione import Previsione, fattore_nuvole
 from protezione_contatore import prelevabile_effettivo, ProtezioneContatore
 from regolatore_classico import RegolatoreClassico
 import statistiche
+import emporia
 
 
 class Orologio:
@@ -736,6 +737,29 @@ class TestStatistiche(unittest.TestCase):
             self.assertEqual(len(statistiche.Archivio(uscita).giorni()), 2)
 
 
+class TestEmporia(unittest.TestCase):
+    def test_componi(self):
+        nomi = {(7, '1,2,3'): None, (7, '1'): 'P2-Luci', (7, '2'): 'Frigo', (7, '10'): 'Ufficio-Prese'}
+        minuto = {(7, '1,2,3'): 0.05, (7, '10'): 0.001, (7, '2'): 0.0009, (7, '1'): None,
+                  (7, 'Balance'): 0.02, (7, 'TotalUsage'): 0.05}
+        oggi = {(7, '1,2,3'): 30.5, (7, '2'): 1.2, (7, 'Balance'): 20.0}
+        d = emporia.componi(nomi, 'Casa', minuto, 1000.0, oggi, 990.0)
+        self.assertEqual(d['generale'], {'w': 3000, 'kwh_oggi': 30.5})
+        self.assertEqual(d['non_misurato'], {'w': 1200, 'kwh_oggi': 20.0})
+        self.assertEqual([c['canale'] for c in d['circuiti']], ['1', '2', '10'])    # ordine del quadro
+        self.assertEqual(d['circuiti'][0], {'canale': '1', 'nome': 'P2-Luci', 'w': None, 'kwh_oggi': None})
+        self.assertEqual(d['circuiti'][1]['w'], 54)
+        self.assertIsNone(d['errore'])
+
+    def test_env(self):
+        with tempfile.TemporaryDirectory() as cartella:
+            percorso = os.path.join(cartella, '.env')
+            with open(percorso, 'w') as f:
+                f.write('# commento\nEMPORIA_EMAIL=a@b.it\nEMPORIA_PASSWORD="x=y-"\n\nALTRO\n')
+            self.assertEqual(emporia.leggi_env(percorso), {'EMPORIA_EMAIL': 'a@b.it', 'EMPORIA_PASSWORD': 'x=y-'})
+        self.assertEqual(emporia.leggi_env('/non/esiste'), {})
+
+
 # ---------------------------------------------------------------------------
 try:
     import solar_webinterface as sw
@@ -765,6 +789,7 @@ class TestServizio(unittest.TestCase):
             notifica=lambda *a, **k: None, log_msg=lambda m: None)
         self.patch.start()
         self.config_prima = dict(sw.CONFIG)
+        sw._ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0, secondi=0.0)
         sw.contatori_instance = sw.ContatoriEnergia()
         sw.pianificatore_instance, _ = nuovo_pianificatore(sw.CONFIG, orologio=time.time)
 
@@ -1129,6 +1154,86 @@ class TestServizio(unittest.TestCase):
             d = client.get(f'/api/data?storia=0&log_da={da}').get_json()
             self.assertTrue(d['logs_completi'], da)
             self.assertEqual(len(d['logs']), 5)
+
+    def test_ricarica_in_alto(self):
+        c = sw.contatori_instance
+        t = 1_800_000_000.0
+        self.assertIsNone(sw.ricarica_in_corso(t))
+        # un pezzo chiuso: 2 kWh in un'ora, meta' dal sole
+        c.sessione = {'inizio': t - 7200, 'wh_stimati': 2000.0, 'wh_fv': 1000.0, 'kwh_centralina': 2.0, 'misurata': False}
+        c.fine_sessione(fine=t - 3600)
+        # dieci minuti dopo riparte (nuvola passata): la ricarica e' una sola
+        c.sessione = {'inizio': t - 3000, 'wh_stimati': 3000.0, 'wh_fv': 3000.0, 'kwh_centralina': 3.0, 'misurata': False}
+        r = sw.ricarica_in_corso(t)
+        self.assertEqual(r['stato'], 'in_carica')
+        self.assertEqual(r['inizio'], t - 7200)
+        self.assertIsNone(r['fine'])
+        self.assertEqual(r['kwh'], 5.0)
+        self.assertEqual(r['kwh_sole'], 4.0)
+        self.assertEqual(r['quota_sole'], 80.0)
+        self.assertEqual(r['minuti'], 120)
+        self.assertEqual(r['minuti_carica'], 110)
+        self.assertEqual(r['costo_rete_eur'], round(1.0 * sw.CONFIG['PREZZO_ACQUISTO'], 2))
+        c.fine_sessione(fine=t)
+        # ferma da 5 minuti: in pausa se l'auto e' collegata, finita se no
+        wb = mock.Mock(auto_collegata=True)
+        with mock.patch.object(sw, 'wallbox_instance', wb), \
+                mock.patch.dict(sw.SYSTEM_STATE, {'CENTRALINA_ONLINE': True}):
+            r = sw.ricarica_in_corso(t + 300)
+            self.assertEqual((r['stato'], r['minuti_pausa'], r['kwh']), ('in_pausa', 5, 5.0))
+            wb.auto_collegata = False
+            self.assertEqual(sw.ricarica_in_corso(t + 300)['stato'], 'finita')
+            # mezz'ora dopo non e' piu' "in corso": la pagina la prende da /api/sessioni
+            self.assertIsNone(sw.ricarica_in_corso(t + sw.PAUSA_FINE_RICARICA_S + 1))
+        # una sessione aperta molto dopo non eredita i pezzi vecchi
+        c.sessione = {'inizio': t + 4000, 'wh_stimati': 500.0, 'wh_fv': 0.0, 'kwh_centralina': 0.0, 'misurata': False}
+        r = sw.ricarica_in_corso(t + 4600)
+        self.assertEqual((r['inizio'], r['kwh'], r['quota_sole']), (t + 4000, 0.5, 0.0))
+        c.sessione = None
+
+        # dal file: le ultime sessioni vicine diventano una ricarica, quella vecchia no
+        client = sw.app.test_client()
+        d = client.get('/api/sessioni?quante=8').get_json()
+        u = d['ultima_ricarica']
+        self.assertEqual((u['stato'], u['inizio'], u['fine'], u['kwh']), ('finita', t - 7200, t, 5.0))
+        self.assertEqual(u['potenza_media'], 2727)          # 5 kWh in 110 minuti di carica
+        sw.scrivi_json(sw.FILE_SESSIONI, [{'inizio': 1, 'fine': 2}, 'rotta', {'inizio': t, 'fine': t + 600, 'kwh': 1.0}])
+        u = client.get('/api/sessioni').get_json()['ultima_ricarica']
+        self.assertEqual((u['kwh'], u['quota_sole']), (1.0, 0.0))
+        self.assertIn('ricarica', client.get('/api/data?storia=0').get_json())
+
+    def test_potenza_auto_a_colonnina_spenta(self):
+        client = sw.app.test_client()
+        with mock.patch.dict(sw.SYSTEM_STATE, {'WB_PCAR': 1380.0}):
+            self.assertEqual(client.get('/api/data?storia=0').get_json()['status']['wb_pcar'], 1380.0)
+            # spenta dal quadro da 10 minuti: l'ultimo valore letto non vale piu'
+            spenta = sw.WallboxController()
+            spenta.offline_dal = time.time() - 600
+            with mock.patch.object(sw, 'wallbox_instance', spenta):
+                self.assertEqual(client.get('/api/data?storia=0').get_json()['status']['wb_pcar'], 0)
+
+    def test_emporia_e_pagine_nuove(self):
+        client = sw.app.test_client()
+        file_emporia = os.path.join(self.cartella.name, 'emporia.json')
+        with mock.patch.object(sw, 'FILE_EMPORIA', file_emporia):
+            d = client.get('/api/emporia').get_json()
+            self.assertFalse(d['attivo'])
+            sw.scrivi_json(file_emporia, {'aggiornato': 1.0, 'circuiti': [{'canale': '1', 'nome': 'Frigo', 'w': 60}]})
+            d = client.get('/api/emporia').get_json()
+            self.assertTrue(d['attivo'])
+            self.assertEqual(d['circuiti'][0]['nome'], 'Frigo')
+        r = client.get('/circuiti')
+        self.assertEqual(r.status_code, 200)
+        pagina = r.get_data(as_text=True)
+        self.assertIn('id="circuiti"', pagina)
+        self.assertNotIn('__V__', pagina)
+        self.assertNotIn('https://', pagina)
+        for percorso in ('circuiti.js', 'circuiti.css'):
+            with client.get('/static/' + percorso) as f:
+                self.assertEqual(f.status_code, 200, percorso)
+        pagina = client.get('/').get_data(as_text=True)
+        for id_ in ('btn_vista', 'id="ricarica"', 'href="/circuiti"', 'data-sintetica'):
+            self.assertIn(id_, pagina)
 
 
 if __name__ == '__main__':

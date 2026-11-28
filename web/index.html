@@ -15,6 +15,8 @@
     <link rel="apple-touch-icon" href="/static/icona.svg">
     <link rel="manifest" href="/static/manifest.webmanifest">
     <link rel="stylesheet" href="/static/app.css?v=__V__">
+    <!-- la vista sintetica scelta l'ultima volta, prima di disegnare: niente lampo della pagina completa -->
+    <script>try { if (localStorage.getItem('vista') === 'sintetica') document.documentElement.classList.add('sintetica'); } catch (e) {}</script>
 </head>
 <body>
 <div class="pagina">
@@ -37,21 +39,51 @@
             <span class="stato" id="st_sensore"><i class="punto"></i><span>Sensore</span></span>
             <span class="stato" id="st_fase"><span>--</span></span>
         </div>
-        <a class="b-icona" href="/statistiche" aria-label="Statistiche" title="Statistiche">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
-        </a>
-        <button type="button" class="b-icona" id="btn_tema" aria-label="Cambia tema" title="Tema: automatico">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/></svg>
-        </button>
+        <div class="azioni">
+            <button type="button" class="b-vista" id="btn_vista" aria-pressed="false" aria-label="Vista sintetica" title="Vista sintetica: solo l’essenziale">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 16h16M4 20h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <span>Sintetica</span>
+            </button>
+            <a class="b-icona" href="/circuiti" aria-label="Circuiti di casa (Emporia)" title="Circuiti di casa (Emporia)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="b-icona" href="/statistiche" aria-label="Statistiche" title="Statistiche">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+            </a>
+            <button type="button" class="b-icona" id="btn_tema" aria-label="Cambia tema" title="Tema: automatico">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/></svg>
+            </button>
+        </div>
     </header>
 
     <div id="avvisi" role="status"></div>
+
+    <!-- ============ Ricarica: in corso, in pausa o l'ultima ============ -->
+    <section class="ricarica" id="ricarica" data-stato="vuota" aria-labelledby="t_ricarica">
+        <div class="ricarica-testa">
+            <h2 id="t_ricarica">Ricarica</h2>
+            <span class="distintivo" id="r_stato">--</span>
+            <span class="ricarica-quando" id="r_quando"></span>
+        </div>
+        <div class="ricarica-numeri">
+            <div class="r-principale"><b><span id="r_kwh">--</span> <small>kWh</small></b><span>in auto</span></div>
+            <div><b id="r_potenza">--</b><span id="r_potenza_nome">potenza</span></div>
+            <div><b id="r_durata">--</b><span id="r_durata_nome">durata</span></div>
+            <div><b id="r_sole">--</b><span id="r_sole_nome">dal sole</span></div>
+            <div><b id="r_costo">--</b><span>costo della rete</span></div>
+        </div>
+        <div class="ricarica-barra" aria-hidden="true"><i class="b-sole" id="r_barra_sole"></i><i class="b-rete" id="r_barra_rete"></i></div>
+        <div class="ricarica-traguardo" id="r_traguardo" hidden>
+            <div class="misura-testa"><span id="r_traguardo_nome">--</span><b id="r_traguardo_val">--</b></div>
+            <div class="barra" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="r_traguardo_prog"><i id="r_traguardo_barra"></i></div>
+        </div>
+    </section>
 
     <main class="colonne">
         <div class="colonna colonna-a">
 
             <!-- ============ Scena ============ -->
-            <section class="scheda scheda-scena" aria-labelledby="t_scena">
+            <section class="scheda scheda-scena" data-sintetica aria-labelledby="t_scena">
                 <h2 id="t_scena" class="nascosto">Flussi di energia adesso</h2>
                 <div class="scena" id="scena" data-fase="giorno">
                     <div class="scena-tela" id="scena_tela" aria-hidden="true"></div>
@@ -152,7 +184,7 @@
         <div class="colonna colonna-b">
 
             <!-- ============ Carica ============ -->
-            <section class="scheda" data-ordine="2" aria-labelledby="t_carica">
+            <section class="scheda" data-ordine="2" data-sintetica aria-labelledby="t_carica">
                 <div class="scheda-testa"><h2 id="t_carica">Carica</h2><span class="distintivo" id="carica_stato">--</span></div>
 
                 <div class="segmenti" id="seg_modalita" role="group" aria-label="Modalità di carica">
@@ -196,6 +228,7 @@
                 </div>
                 <p class="nota" id="nota_modalita">--</p>
 
+                <div class="solo-completa">
                 <hr>
 
                 <h3>Obiettivo</h3>
@@ -237,12 +270,13 @@
                     <button type="button" class="b-secondario" id="btn_limite_off">Togli limite</button>
                 </div>
                 <p class="nota">La colonnina si ferma da sola quando la sessione arriva a questi kWh.</p>
+                </div>
 
                 <div id="esito_carica" class="esito" hidden></div>
             </section>
 
             <!-- ============ Oggi ============ -->
-            <section class="scheda" data-ordine="3" aria-labelledby="t_oggi">
+            <section class="scheda" data-ordine="3" data-sintetica aria-labelledby="t_oggi">
                 <div class="scheda-testa"><h2 id="t_oggi">Oggi</h2></div>
                 <div class="riquadri">
                     <div class="riquadro"><b id="e_solare">--</b><span>kWh prodotti</span></div>
@@ -252,7 +286,7 @@
                     <div class="riquadro"><b id="e_wb_fv">--</b><span>di cui dal sole</span></div>
                     <div class="riquadro"><b id="e_tempo">--</b><span>di carica</span></div>
                 </div>
-                <div class="misure">
+                <div class="misure solo-completa">
                     <div class="misura">
                         <div class="misura-testa"><span>Ricarica coperta dal sole</span><b id="m_eff">--</b></div>
                         <div class="barra"><i id="m_eff_bar" class="b-sole"></i></div>
@@ -266,7 +300,7 @@
                         <div class="barra"><i id="m_autos_bar" class="b-sole"></i></div>
                     </div>
                 </div>
-                <div class="previsione" id="box_previsione" hidden>
+                <div class="previsione solo-completa" id="box_previsione" hidden>
                     <h3>Sole previsto</h3>
                     <div class="riquadri riquadri-2">
                         <div class="riquadro"><b id="pv_oggi">--</b><span>kWh da adesso a stasera</span></div>

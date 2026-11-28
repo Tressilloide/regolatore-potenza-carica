@@ -1,0 +1,19 @@
+[Unit]
+Description=Consumi dei circuiti di casa dal cloud Emporia (separato dal regolatore)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Ambiente Python suo, separato da quello del regolatore (venv/)
+ExecStart=/home/tressilloide/solar/regolatore-potenza-carica/venv-emporia/bin/python3 /home/tressilloide/solar/regolatore-potenza-carica/emporia.py
+WorkingDirectory=/home/tressilloide/solar/regolatore-potenza-carica/
+User=tressilloide
+Environment=TZ=Europe/Rome
+Restart=always
+RestartSec=60
+# Mai a scapito del regolatore: meno CPU e un tetto alla memoria
+Nice=10
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target

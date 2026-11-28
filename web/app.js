@@ -156,6 +156,7 @@ async function aggiorna() {
 
     mostraTestata(s);
     mostraAvvisi(d);
+    mostraRicarica(d, b);
     mostraScena(s, c, b, d.piano);
     mostraCarica(d, b);
     mostraLimite(d);
@@ -209,6 +210,122 @@ function mostraAvvisi(d) {
         box.appendChild(el);
     });
 }
+
+/* ------------------------------------------------------------------
+   Ricarica in alto: quella in corso (o in pausa, o finita da meno di
+   mezz'ora) arriva con /api/data; altrimenti si mostra l'ultima, da
+   /api/sessioni. Una ricarica sono i pezzi di sessione separati da meno di
+   mezz'ora, come nella notifica "Ricarica finita" su Telegram.
+   ------------------------------------------------------------------ */
+let ultimaRicarica = null;      // da /api/sessioni
+let sessioniLette = false;
+let ricaricaPrima = null;       // stato della ricarica al giro precedente
+
+function giornoRelativo(ts) {
+    const d = new Date(ts * 1000), oggi = new Date();
+    const mezzanotte = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const giorni = Math.round((mezzanotte(oggi) - mezzanotte(d)) / 86400000);
+    if (giorni === 0) return 'oggi';
+    if (giorni === 1) return 'ieri';
+    return d.toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'numeric' });
+}
+
+function statoAuto(s, b) {
+    if (s.manual_off) return ['Spenta a mano', 'attesa'];
+    if (b.auto > 50) return ['In carica', 'ok'];
+    if (!s.centralina_online) return ['Colonnina spenta', ''];
+    if (s.auto_collegata) return ['Auto collegata', 'attesa'];
+    return ['Nessuna auto', ''];
+}
+
+function mostraRicarica(d, b) {
+    const s = d.status;
+    /* appena una ricarica esce da /api/data, l'ultima si rilegge subito */
+    if (ricaricaPrima && !d.ricarica) caricaSessioni();
+    ricaricaPrima = d.ricarica ? d.ricarica.stato : null;
+
+    const r = d.ricarica || ultimaRicarica;
+    const stato = r ? r.stato : 'vuota';
+    $('ricarica').dataset.stato = stato;
+    testo('t_ricarica', { in_carica: 'Ricarica in corso', in_pausa: 'Ricarica in pausa', finita: 'Ultima ricarica' }[stato] || 'Ricarica');
+    const [nome, colore] = statoAuto(s, b);
+    const pill = $('r_stato');
+    testo('r_stato', nome);
+    pill.dataset.s = colore;
+
+    if (!r) {
+        testo('r_quando', sessioniLette ? 'Nessuna ricarica registrata finora.' : '');
+    } else if (stato === 'in_carica') {
+        testo('r_quando', 'dalle ' + ora(r.inizio));
+    } else if (stato === 'in_pausa') {
+        testo('r_quando', 'dalle ' + ora(r.inizio) + ' · ferma da ' + durata(r.minuti_pausa));
+    } else {
+        const g1 = giornoRelativo(r.inizio), g2 = giornoRelativo(r.fine);
+        testo('r_quando', g1 + ' ' + ora(r.inizio) + '–' + (g2 === g1 ? '' : g2 + ' ') + ora(r.fine));
+    }
+    if (r) {
+        testo('r_kwh', kwh(r.kwh, r.kwh < 10 ? 2 : 1));
+        if (stato === 'in_carica') {
+            testo('r_potenza', watt(b.auto));
+            testo('r_potenza_nome', b.auto <= 50 ? 'adesso' : b.autoDallaRete < 150 ? 'adesso, dal sole'
+                : b.autoDalSole < 150 ? 'adesso, dalla rete' : 'adesso, sole e rete');
+        } else {
+            testo('r_potenza', watt(r.potenza_media));
+            testo('r_potenza_nome', 'potenza media');
+        }
+        testo('r_durata', durata(r.minuti));
+        testo('r_durata_nome', r.minuti - r.minuti_carica >= 5 ? 'durata, ' + durata(r.minuti_carica) + ' in carica' : 'durata');
+        testo('r_sole', manca(r.quota_sole) ? '--' : Math.round(r.quota_sole) + '%');
+        testo('r_sole_nome', 'dal sole · ' + kwh(r.kwh_sole) + ' kWh');
+        testo('r_costo', manca(r.costo_rete_eur) ? '--' : nf2.format(r.costo_rete_eur) + ' €');
+        const sole = r.kwh > 0 ? Math.max(0, Math.min(100, r.kwh_sole / r.kwh * 100)) : 0;
+        $('r_barra_sole').style.width = sole + '%';
+        $('r_barra_rete').style.width = (r.kwh > 0 ? 100 - sole : 0) + '%';
+    }
+
+    /* Traguardo: l'obiettivo, oppure il limite di energia della colonnina */
+    const ob = d.piano?.obiettivo;
+    const limite = Number(s.limite_kwh_centralina) || 0;
+    let traguardo = null;
+    if (ob) {
+        traguardo = ['Obiettivo, entro le ' + ora(ob.entro), ob.fatti, ob.kwh];
+    } else if (limite > 0 && s.centralina_online && s.auto_collegata) {
+        traguardo = ['Limite della colonnina', s.wb_energia_sessione || 0, limite];
+    }
+    $('r_traguardo').hidden = !traguardo;
+    if (traguardo) {
+        const [nomeT, fatti, totale] = traguardo;
+        const perc = totale > 0 ? Math.min(100, fatti / totale * 100) : 0;
+        testo('r_traguardo_nome', nomeT);
+        testo('r_traguardo_val', kwh(fatti) + ' di ' + nf0.format(totale) + ' kWh');
+        $('r_traguardo_barra').style.width = perc + '%';
+        $('r_traguardo_prog').setAttribute('aria-valuenow', Math.round(perc));
+    }
+}
+
+/* ------------------------------------------------------------------
+   Vista sintetica: ricarica, flussi in quattro riquadri, modalita' e oggi.
+   La scelta resta nel browser; la scena 3D intanto si ferma.
+   ------------------------------------------------------------------ */
+let sintetica = memoria('vista') === 'sintetica';
+function applicaVista() {
+    document.documentElement.classList.toggle('sintetica', sintetica);
+    $('btn_vista').setAttribute('aria-pressed', sintetica);
+    $('btn_vista').title = sintetica ? 'Torna alla pagina completa' : 'Vista sintetica: solo l’essenziale';
+}
+$('btn_vista').addEventListener('click', () => {
+    sintetica = !sintetica;
+    memoria('vista', sintetica ? 'sintetica' : 'completa');
+    applicaVista();
+    if (sintetica) {
+        scenaPiatta('sintetica');
+    } else {
+        avviaScena();
+        /* i grafici erano nascosti: si rimisurano adesso che si vedono */
+        [grafAndamento, grafGiorni, grafPrevisione].forEach(g => g?.resize());
+    }
+    scrollTo({ top: 0 });
+});
 
 /* ------------------------------------------------------------------
    Scena e frase
@@ -291,6 +408,7 @@ function scenaPiatta(motivo) {
 }
 
 async function avviaScena() {
+    if (sintetica) { scenaPiatta('sintetica'); return; }
     if (memoria('scena') === 'piatta') { scenaPiatta('scelta'); return; }
     try {
         if (!scena) {
@@ -1050,6 +1168,9 @@ async function caricaSessioni() {
         d = await (await fetch('/api/sessioni?quante=8', { cache: 'no-store' })).json();
     } catch (e) { return; }
     if (!d.success) return;
+    ultimaRicarica = d.ultima_ricarica || null;
+    sessioniLette = true;
+    if (ultimo) mostraRicarica(ultimo, bilancio(ultimo.status));
     const corso = $('sessione_corso');
     corso.hidden = !d.in_corso;
     if (d.in_corso) corso.textContent = 'In corso da ' + durata(d.in_corso.minuti) + ' · '
@@ -1094,6 +1215,7 @@ async function caricaSessioni() {
 if (memoria('tecnici') === 'aperti') $('dettagli_tecnici').open = true;
 $('dettagli_tecnici').addEventListener('toggle', e => memoria('tecnici', e.target.open ? 'aperti' : 'chiusi'));
 
+applicaVista();
 mostraIntervallo();
 creaGrafici();
 aggiorna();
