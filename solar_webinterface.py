@@ -490,6 +490,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/settimana - La settimana contro quella prima\n"
         "/previsione - Sole previsto oggi e domani\n"
         "/sessioni - Ultime sessioni di ricarica\n"
+        "/emporia [oggi|quadro] - Consumi dei 16 circuiti di casa (Emporia)\n"
         "/grafici [15m|1h|6h|24h|7g] - Grafico dell'andamento\n"
         "/fase - Rileva subito monofase/trifase\n\n"
         "*Controllo*\n"
@@ -1154,6 +1155,71 @@ async def cmd_sessioni(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"\n\nTotale: {tot:.2f} kWh · risparmio stimato {eur:.2f} €",
         parse_mode='Markdown')
 
+ORDINI_EMPORIA = ('adesso', 'oggi', 'quadro')
+
+def testo_emporia(dati, ordine='adesso', adesso=None):
+    """Il messaggio di /emporia: i consumi dei circuiti di casa come li ha
+    scritti emporia.py (servizio a parte). La tabella sta in un blocco di
+    codice: Telegram li' non interpreta il Markdown, e i nomi dei circuiti
+    (VMC+Aspirapolvere, ...) restano come sono."""
+    adesso = adesso or time.time()
+    ordine = ordine if ordine in ORDINI_EMPORIA else 'adesso'
+    esc = lambda t: ''.join('\\' + c if c in '_*`[' else c for c in str(t))
+    if not dati or not dati.get('circuiti'):
+        if dati.get('errore') if dati else False:
+            return "⚠️ *Emporia non risponde*: " + esc(dati['errore'])
+        return ("📭 Nessun dato da Emporia: il servizio emporia non ha ancora scritto niente "
+                "(sul Pi: systemctl status emporia).")
+
+    def w(v):
+        if v is None:
+            return '--'
+        return f"{v:.0f} W" if abs(v) < 1000 else f"{v / 1000:.1f} kW".replace('.', ',')
+
+    def e(v, cifre=1):
+        return '--' if v is None else f"{v:.{cifre}f}".replace('.', ',')
+
+    circuiti = list(dati['circuiti'])
+    generale = dati.get('generale') or {}
+    altro = dati.get('non_misurato') or {}
+    misura = dati.get('misura') or dati.get('aggiornato')
+    righe = ["🔌 *Circuiti di casa*" + (f" · misura delle {time.strftime('%H:%M', time.localtime(misura))}"
+                                       if misura else "")]
+    if dati.get('errore'):
+        dal = dati.get('errore_dal')
+        righe.append("⚠️ Emporia non risponde" + (f" dalle {time.strftime('%H:%M', time.localtime(dal))}" if dal else "")
+                     + ": " + esc(dati['errore']) + ". Questi sono gli ultimi dati.")
+    elif dati.get('aggiornato') and adesso - dati['aggiornato'] > 300:
+        righe.append(f"⚠️ Dati di {(adesso - dati['aggiornato']) / 60:.0f} minuti fa.")
+    somma_w = sum(c.get('w') or 0 for c in circuiti)
+    somma_kwh = sum(c.get('kwh_oggi') or 0 for c in circuiti)
+    righe += ["",
+              f"*Generale* {w(generale.get('w'))} · {e(generale.get('kwh_oggi'))} kWh oggi",
+              f"*Nei {len(circuiti)} circuiti* {w(somma_w)} · {e(somma_kwh)} kWh",
+              f"*Non misurati* {w(altro.get('w'))} · {e(altro.get('kwh_oggi'))} kWh",
+              ""]
+    if ordine == 'adesso':
+        circuiti.sort(key=lambda c: -(c.get('w') or 0))
+    elif ordine == 'oggi':
+        circuiti.sort(key=lambda c: -(c.get('kwh_oggi') or 0))
+    else:
+        circuiti.sort(key=lambda c: int(c.get('canale') or 0))
+    tabella = [f"{'Circuito':<16} {'adesso':>7} {'kWh oggi':>8}"]
+    for c in circuiti:
+        nome = c.get('nome') or f"Circuito {c.get('canale')}"
+        nome = nome if len(nome) <= 16 else nome[:15] + '…'
+        tabella.append(f"{nome:<16} {w(c.get('w')):>7} {e(c.get('kwh_oggi'), 2):>8}")
+    righe.append("```\n" + "\n".join(tabella) + "\n```")
+    altri = [o for o in ORDINI_EMPORIA if o != ordine]
+    righe.append(f"Ordinati per: {ordine}. Anche /emporia {altri[0]} o /emporia {altri[1]}.")
+    return "\n".join(righe)
+
+async def cmd_emporia(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Consumi dei circuiti di casa (sensori Emporia), dal file di emporia.py."""
+    if not check_auth(update): return
+    ordine = context.args[0].lower() if context.args else 'adesso'
+    await update.message.reply_text(testo_emporia(leggi_json(FILE_EMPORIA, {}), ordine), parse_mode='Markdown')
+
 async def cmd_fase(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Forza subito una rilettura di 'tfase' dalla centralina."""
     if not check_auth(update): return
@@ -1313,6 +1379,7 @@ def _registra_comandi(app):
         (["energia"], cmd_energia),
         (["storico"], cmd_storico),
         (["sessioni"], cmd_sessioni),
+        (["emporia", "circuiti"], cmd_emporia),
         (["grafici"], cmd_grafici),
         (["reset", "restart"], cmd_reset),
     ]

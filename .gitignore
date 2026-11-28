@@ -19,4 +19,5 @@ previsioni.jsonl
 # Emporia (servizio emporia.py): dati, token di accesso, ambiente Python suo
 emporia.json
 emporia_token.json
+emporia_giorno.json
 venv-emporia/

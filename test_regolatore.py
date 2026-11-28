@@ -759,6 +759,42 @@ class TestEmporia(unittest.TestCase):
             self.assertEqual(emporia.leggi_env(percorso), {'EMPORIA_EMAIL': 'a@b.it', 'EMPORIA_PASSWORD': 'x=y-'})
         self.assertEqual(emporia.leggi_env('/non/esiste'), {})
 
+    def test_i_kwh_di_oggi_non_scendono(self):
+        giorno = {}
+        mezzogiorno = time.mktime((2026, 11, 28, 12, 0, 0, 0, 0, -1))
+        letti = {(7, '1'): 3.0, (7, '2'): None, (7, 'Balance'): -0.4}
+        self.assertEqual(emporia.tieni_massimi(giorno, letti, mezzogiorno), {(7, '1'): 3.0})
+        # il cloud rimanda per un momento un valore piu' basso: si tiene il massimo
+        self.assertEqual(emporia.tieni_massimi(giorno, {(7, '1'): 0.1}, mezzogiorno + 120), {(7, '1'): 3.0})
+        self.assertEqual(emporia.tieni_massimi(giorno, {(7, '1'): 3.4}, mezzogiorno + 240), {(7, '1'): 3.4})
+        # valore impossibile (oltre 30 kW per 12 ore): scartato
+        self.assertEqual(emporia.tieni_massimi(giorno, {(7, '1'): 500.0}, mezzogiorno + 360), {(7, '1'): 3.4})
+        # giorno nuovo: si riparte da zero; appena dopo mezzanotte il valore di
+        # ieri arrivato in ritardo e' impossibile e non blocca il contatore
+        dopo_mezzanotte = time.mktime((2026, 11, 29, 0, 2, 0, 0, 0, -1))
+        self.assertEqual(emporia.tieni_massimi(giorno, {(7, '1'): 12.3}, dopo_mezzanotte), {})
+        self.assertEqual(emporia.tieni_massimi(giorno, {(7, '1'): 0.05}, dopo_mezzanotte + 120), {(7, '1'): 0.05})
+        self.assertEqual(giorno['giorno'], '2026-11-29')
+
+    def test_mqtt_e_discovery(self):
+        dati = {'misura': 1000.0, 'generale': {'w': 3000, 'kwh_oggi': 30.5},
+                'non_misurato': {'w': 1200, 'kwh_oggi': 20.0},
+                'circuiti': [{'canale': '1', 'nome': 'P2-Luci', 'w': None, 'kwh_oggi': None},
+                             {'canale': '12', 'nome': 'VMC+Aspirapolvere', 'w': 54, 'kwh_oggi': 1.2}]}
+        piatto = emporia.stato_mqtt(dati)
+        self.assertEqual(piatto, {'misura': 1000.0, 'generale_w': 3000, 'generale_kwh': 30.5,
+                                  'altro_w': 1200, 'altro_kwh': 20.0, 'c1_w': None, 'c1_kwh': None,
+                                  'c12_w': 54, 'c12_kwh': 1.2})
+        d = emporia.discovery(dati)
+        self.assertEqual(d['dev']['ids'], ['emporia_vue'])
+        self.assertEqual(d['availability_topic'], 'solare/emporia/online')   # non quello della Colonnina
+        self.assertEqual(set(d['cmps']), set(piatto) - {'misura'})
+        energia = d['cmps']['c12_kwh']
+        self.assertEqual((energia['name'], energia['unique_id']), ('VMC+Aspirapolvere oggi', 'emporia_vue_c12_kwh'))
+        self.assertEqual((energia['state_class'], energia['unit_of_measurement']), ('total_increasing', 'kWh'))
+        self.assertEqual(d['cmps']['c12_w']['device_class'], 'power')
+        self.assertEqual(d['cmps']['c1_w']['value_template'], "{{ value_json.get('c1_w') }}")
+
 
 # ---------------------------------------------------------------------------
 try:
@@ -1211,6 +1247,35 @@ class TestServizio(unittest.TestCase):
             spenta.offline_dal = time.time() - 600
             with mock.patch.object(sw, 'wallbox_instance', spenta):
                 self.assertEqual(client.get('/api/data?storia=0').get_json()['status']['wb_pcar'], 0)
+
+    def test_telegram_emporia(self):
+        adesso = 1_800_000_000.0
+        dati = {'aggiornato': adesso - 30, 'misura': adesso - 31, 'errore': None,
+                'generale': {'w': 2253, 'kwh_oggi': 56.67}, 'non_misurato': {'w': 506, 'kwh_oggi': 45.98},
+                'circuiti': [{'canale': '6', 'nome': 'PT-Prese', 'w': 1846, 'kwh_oggi': 4.13},
+                             {'canale': '12', 'nome': 'VMC+Aspirapolvere_x', 'w': 45, 'kwh_oggi': 9.5},
+                             {'canale': '1', 'nome': 'P2-Luci', 'w': None, 'kwh_oggi': None}]}
+        t = sw.testo_emporia(dati, adesso=adesso)
+        self.assertIn('*Generale* 2,3 kW · 56,7 kWh oggi', t)
+        self.assertIn('*Nei 3 circuiti* 1,9 kW · 13,6 kWh', t)
+        self.assertIn('```', t)
+        tabella = t.split('```')[1]
+        self.assertLess(tabella.index('PT-Prese'), tabella.index('VMC+Aspirapolve…'))   # per potenza
+        self.assertIn('PT-Prese          1,8 kW     4,13', tabella)
+        self.assertIn('P2-Luci' + ' ' * 15 + '--' + ' ' * 7 + '--', tabella)
+        t = sw.testo_emporia(dati, 'oggi', adesso=adesso)
+        tabella = t.split('```')[1]
+        self.assertLess(tabella.index('VMC'), tabella.index('PT-Prese'))               # per kWh
+        self.assertIn('/emporia adesso', t)
+        tabella = sw.testo_emporia(dati, 'quadro', adesso=adesso).split('```')[1]
+        self.assertLess(tabella.index('P2-Luci'), tabella.index('PT-Prese'))
+        # dati vecchi, errore, niente dati
+        self.assertIn('Dati di 10 minuti fa', sw.testo_emporia(dict(dati, aggiornato=adesso - 600), adesso=adesso))
+        t = sw.testo_emporia(dict(dati, errore='HTTPError: 503_x', errore_dal=adesso - 900), adesso=adesso)
+        self.assertIn('Emporia non risponde dalle', t)
+        self.assertIn('503\\_x', t)                       # niente Markdown rotto fuori dal blocco
+        self.assertIn('Nessun dato da Emporia', sw.testo_emporia({}))
+        self.assertIn('Emporia non risponde', sw.testo_emporia({'errore': 'boh', 'aggiornato': None}))
 
     def test_emporia_e_pagine_nuove(self):
         client = sw.app.test_client()
