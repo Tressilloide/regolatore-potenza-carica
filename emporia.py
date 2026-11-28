@@ -310,7 +310,9 @@ class Storia:
 def recupera(vue, canali, inizio, fine, adesso=None):
     """I minuti da `inizio` a `fine` (compresi) dal grafico del cloud, per il
     generale e i circuiti: {t: {canale: W}}. "Non misurati" il grafico non ce
-    l'ha: e' il generale meno la somma dei circuiti, quando ci sono tutti."""
+    l'ha: e' il generale meno la somma dei circuiti. Un circuito che nel cloud
+    non ha il dato conta zero: Emporia lascia vuoti i circuiti che restano a
+    0 W per ore (il 28/11/2026 il circuito 8 dalle 00:00 alle 08:48)."""
     import datetime
     from pyemvue.enums import Scale, Unit
     adesso = time.time() if adesso is None else adesso
@@ -334,8 +336,9 @@ def recupera(vue, canali, inizio, fine, adesso=None):
                     punti.setdefault(t, {})[chiave_storia(numero)] = watt(valore)
         pezzo = fine_pezzo + 60
     for valori in punti.values():
-        if 'generale' in valori and circuiti and valori.keys() >= circuiti:
-            valori['altro'] = valori['generale'] - sum(valori[c] for c in circuiti)
+        presenti = [valori[c] for c in circuiti if c in valori]
+        if 'generale' in valori and presenti:
+            valori['altro'] = valori['generale'] - sum(presenti)
     return punti
 
 

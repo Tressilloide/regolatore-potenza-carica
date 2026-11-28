@@ -858,7 +858,7 @@ class TestEmporia(unittest.TestCase):
                 n = int((a - da).total_seconds() // 60)
                 uso = [kwh_al_minuto[canale]] * n
                 if canale == '2':
-                    uso[0] = None                   # un minuto senza dato: niente "non misurati"
+                    uso[0] = None                   # senza dato nel cloud: conta zero nei "non misurati"
                 return uso, da
 
         canali = {(7, '1,2,3'): '1,2,3', (7, '1'): '1', (7, '2'): '2', (7, 'Balance'): 'Balance'}
@@ -872,7 +872,7 @@ class TestEmporia(unittest.TestCase):
         self.assertEqual({c[3] for c in vue.chiamate}, {'1MIN'})
         self.assertEqual((min(punti), max(punti)), (inizio, ultimo))     # il minuto in corso no
         self.assertEqual(punti[inizio + 60], {'generale': 3000, '1': 600, '2': 300, 'altro': 2100})
-        self.assertEqual(punti[inizio], {'generale': 3000, '1': 600})
+        self.assertEqual(punti[inizio], {'generale': 3000, '1': 600, 'altro': 2400})
         self.assertEqual(len(punti), 20 * 60 + 1)
 
 

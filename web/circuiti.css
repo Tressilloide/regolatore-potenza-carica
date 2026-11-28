@@ -47,6 +47,7 @@ body:has(.dialogo[open]) { overflow: hidden; }
 .dialogo-testa { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .dialogo-titolo { min-width: 0; }
 .dialogo-titolo h2 { font-size: 1.12rem; font-weight: 660; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.dialogo-titolo h2:focus { outline: none; }   /* il fuoco parte dal titolo: Tab porta a Chiudi e ai periodi */
 .dialogo-titolo .nota { margin-top: 3px; }
 .dialogo .b-icona { flex: none; }
 .dialogo .filtri { justify-self: start; }
