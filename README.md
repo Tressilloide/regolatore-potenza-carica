@@ -677,8 +677,10 @@ con la spina in alto nel pannello).
   le credenziali dell'app; l'altra sarebbe riprogrammarlo con ESPHome, ma
   si perderebbe l'app.
 - **Un servizio a parte.** `emporia.py` gira come `emporia.service`, con il
-  suo ambiente Python (`venv-emporia/`, con PyEmVue) e con priorità bassa e
-  un tetto di memoria (200 MB). Ogni minuto chiede al cloud la potenza
+  suo ambiente Python (`venv-emporia/`, con PyEmVue) e con priorità bassa
+  (usa circa 65 MB; il tetto di 200 MB di `emporia.service` non vale,
+  perché sul kernel del Pi il controllo della memoria dei servizi è
+  spento). Ogni minuto chiede al cloud la potenza
   media dell'ultimo minuto di ogni circuito, ogni 5 minuti i kWh di oggi, e
   scrive tutto in `emporia.json` (scrittura atomica). Se il cloud non
   risponde riprova a 1, 2, 4... fino a 15 minuti e scrive l'errore nel
@@ -687,7 +689,7 @@ con la spina in alto nel pannello).
   `emporia.json` per la pagina (`/api/emporia`). Se Emporia o il suo
   servizio si fermano, la ricarica non se ne accorge.
 - **La pagina** mostra generale, somma dei circuiti, "non misurati" (il
-  generale meno i 16 circuiti: le linee senza sensore, colonnina compresa)
+  generale meno i 16 circuiti: le linee senza sensore)
   e i kWh di oggi; poi i circuiti, ordinati per consumo adesso, per
   consumo di oggi o nell'ordine del quadro. Si aggiorna ogni 20 s.
 - **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` del Pi.

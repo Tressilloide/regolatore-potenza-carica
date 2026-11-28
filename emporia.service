@@ -11,7 +11,8 @@ User=tressilloide
 Environment=TZ=Europe/Rome
 Restart=always
 RestartSec=60
-# Mai a scapito del regolatore: meno CPU e un tetto alla memoria
+# Mai a scapito del regolatore: meno CPU e un tetto alla memoria (il tetto vale
+# solo se il kernel ha il controller memory dei cgroup: sul Pi oggi e' spento)
 Nice=10
 MemoryMax=200M
 
