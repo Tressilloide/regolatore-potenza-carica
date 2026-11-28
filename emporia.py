@@ -127,7 +127,7 @@ def leggi_uso(vue, gids, scala):
 def tieni_massimi(stato, letti, adesso):
     """I kWh di oggi che si pubblicano non scendono mai durante il giorno.
 
-    Il cloud a volte rimanda per un momento un valore piu' basso: Home
+    Se il cloud rimandasse per un momento un valore piu' basso, Home
     Assistant leggerebbe il calo come l'azzeramento di mezzanotte e, al ritorno
     del valore giusto, conterebbe la giornata un'altra volta, per sempre nelle
     statistiche. Quindi per ogni canale si tiene il massimo del giorno (in

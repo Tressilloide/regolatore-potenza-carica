@@ -492,6 +492,7 @@ modifica, quindi il browser prende subito quelli nuovi).
 |---|---|
 | `/info` | Stato del sistema, della colonnina e del limite |
 | `/energia`, `/storico [giorni]`, `/sessioni` | Energia di oggi, ultimi giorni, ultime sessioni |
+| `/emporia [oggi\|quadro]` (anche `/circuiti`) | I 16 circuiti di casa dai sensori Emporia (4.16): generale, somma dei circuiti, non misurati e la tabella con potenza adesso e kWh di oggi. Ordinati per potenza adesso, per kWh di oggi o nell'ordine del quadro |
 | `/grafici [15m\|1h\|6h\|24h\|7g]` | Grafico dell'andamento |
 | `/fase` | Rilegge subito monofase/trifase |
 | `/accendi`, `/spegni` | Forza accensione/spegnimento. Dopo `/spegni` il regolatore non riaccende finché non arriva `/accendi` |
@@ -576,6 +577,7 @@ Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
 | `venv/` | L'ambiente Python del servizio |
 | `emporia.json` | Gli ultimi consumi dei circuiti, scritti da `emporia.py` ogni minuto (4.16) |
 | `emporia_token.json` | I token di accesso a Emporia (permessi 600) |
+| `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
 | `venv-emporia/` | L'ambiente Python di `emporia.py` (PyEmVue), separato da quello del regolatore |
 
 ### 4.15 Previsione del sole
@@ -667,8 +669,13 @@ il file da solo, non serve riavviarlo.
 In casa c'è un **Emporia Vue 2** (dispositivo "Cristelli", 192.168.1.181)
 con 16 sensori sulle linee del quadro (P2-Luci, PT-Prese, Frigo,
 Lavastoviglie, PompaFV...) più quello sul generale. Si vede dall'app
-Emporia Energy, e dal 28/11/2026 nella pagina `/circuiti` del Pi (pulsante
-con la spina in alto nel pannello).
+Emporia Energy, e dal 28/11/2026 anche:
+
+- nella pagina `/circuiti` del Pi (pulsante con la spina in alto nel
+  pannello);
+- su Telegram con `/emporia` (4.11);
+- in Home Assistant, dispositivo **Emporia**, e nella dashboard Energia,
+  dove i 16 circuiti sono "dispositivi" accanto all'auto (5.4).
 
 - **Niente dati in rete locale.** A differenza del sensore OWL il Vue non
   trasmette nulla in casa: niente multicast, nessuna porta aperta, niente
@@ -677,17 +684,41 @@ con la spina in alto nel pannello).
   le credenziali dell'app; l'altra sarebbe riprogrammarlo con ESPHome, ma
   si perderebbe l'app.
 - **Un servizio a parte.** `emporia.py` gira come `emporia.service`, con il
-  suo ambiente Python (`venv-emporia/`, con PyEmVue) e con priorità bassa
-  (usa circa 65 MB; il tetto di 200 MB di `emporia.service` non vale,
-  perché sul kernel del Pi il controllo della memoria dei servizi è
-  spento). Ogni minuto chiede al cloud la potenza
-  media dell'ultimo minuto di ogni circuito, ogni 5 minuti i kWh di oggi, e
-  scrive tutto in `emporia.json` (scrittura atomica). Se il cloud non
-  risponde riprova a 1, 2, 4... fino a 15 minuti e scrive l'errore nel
-  file, lasciando gli ultimi numeri.
+  suo ambiente Python (`venv-emporia/`, con PyEmVue e paho-mqtt) e con
+  priorità bassa. Usa circa 65 MB: il tetto di 200 MB di `emporia.service`
+  non vale, perché sul kernel del Pi il controllo della memoria dei servizi
+  è spento.
+  - Ogni minuto chiede al cloud la potenza media dell'ultimo minuto di ogni
+    circuito, ogni 2 minuti i kWh di oggi.
+  - Scrive tutto in `emporia.json` (scrittura atomica) e lo pubblica su
+    MQTT.
+  - Se il cloud non risponde riprova a 1, 2, 4... fino a 15 minuti, e scrive
+    l'errore nel file lasciando gli ultimi numeri.
 - **Il regolatore non lo usa.** `solar_webinterface.py` legge soltanto
-  `emporia.json` per la pagina (`/api/emporia`). Se Emporia o il suo
-  servizio si fermano, la ricarica non se ne accorge.
+  `emporia.json`, per la pagina (`/api/emporia`) e per `/emporia` su
+  Telegram. Se Emporia o il suo servizio si fermano, la ricarica non se ne
+  accorge.
+- **Verso Home Assistant** `emporia.py` pubblica con una connessione MQTT
+  sua (client `emporia-pi`, stesso utente `solare_pi` del `.env`), separata
+  da quella del regolatore: se Emporia si ferma, la Colonnina in HA resta
+  disponibile.
+  - `solare/emporia/online`: `online` / `offline` (Last Will, retained).
+  - `solare/emporia/stato`: un JSON al minuto, `<canale>_w` e
+    `<canale>_kwh`, con canale `generale`, `altro` (non misurati) e
+    `c1`...`c16` (retained).
+  - `homeassistant/device/emporia_vue/config`: MQTT Discovery del
+    dispositivo "Emporia", 36 sensori. Gli `unique_id` usano il numero del
+    canale: se si rinomina un circuito nell'app, in HA cambia solo il nome.
+  - Senza dati nuovi per 5 minuti i sensori diventano "non disponibili".
+- **I kWh di oggi non scendono mai** durante il giorno. È una precauzione:
+  se il cloud rimandasse per un momento un valore più basso, Home Assistant
+  leggerebbe il calo come l'azzeramento di mezzanotte e conterebbe poi la
+  giornata due volte, per sempre nelle statistiche.
+  Per ogni canale si tiene quindi il massimo del giorno (in
+  `emporia_giorno.json`, che resta dopo un riavvio), e si riparte da zero
+  solo quando cambia la data. Appena dopo mezzanotte si scartano i valori
+  impossibili per le ore passate (oltre 30 kW di media): sarebbero quelli di
+  ieri arrivati in ritardo. Gli ultimi due minuti di ogni giorno si perdono.
 - **La pagina** mostra generale, somma dei circuiti, "non misurati" (il
   generale meno i 16 circuiti: le linee senza sensore)
   e i kWh di oggi; poi i circuiti, ordinati per consumo adesso, per
@@ -697,7 +728,7 @@ con la spina in alto nel pannello).
 ```sh
 # sul Pi, la prima volta (o dopo aver cambiato emporia.service)
 cd /home/tressilloide/solar/regolatore-potenza-carica
-python3 -m venv venv-emporia && ./venv-emporia/bin/pip install pyemvue
+python3 -m venv venv-emporia && ./venv-emporia/bin/pip install pyemvue paho-mqtt==2.1.0
 sudo cp emporia.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now emporia.service
 
@@ -810,16 +841,25 @@ In Python: `pandas.read_json('owl/2026-11.jsonl', lines=True)`.
 
 ### 5.4 Home Assistant
 
-Home Assistant 2025.11 in Docker, configurazione in
+Home Assistant 2026.11 in Docker, configurazione in
 `/DATA/AppData/homeassistant/config`.
 
 - **Dashboard Energia:**
   - rete = `sensor.fotovoltaico_energia_prelevata` e `_energia_immessa`;
   - solare = `sensor.fotovoltaico_energia_prodotta`;
   - dispositivo "Auto elettrica" = `sensor.colonnina_in_auto_oggi`;
+  - dal 28/11/2026 i 16 circuiti Emporia, uno per dispositivo, coi nomi
+    dell'app: `sensor.emporia_<circuito>_oggi` (per esempio
+    `sensor.emporia_frigo_oggi`). Non ci sono né il generale Emporia né i
+    "non misurati": il totale della casa resta quello del sensore OWL, e
+    quello che non passa dai circuiti né dall'auto HA lo mostra come
+    consumo non tracciato;
   - prezzi: acquisto 0,25 €/kWh, vendita 0,40 €/kWh;
   - i dati partono dal 28/10/2026; i primi valori arrivano con fino a 2 ore
     di ritardo.
+- **Dispositivo Emporia** (da `emporia.py`, 4.16): per generale, non
+  misurati e ogni circuito la potenza (`sensor.emporia_frigo`, W) e i kWh di
+  oggi (`sensor.emporia_frigo_oggi`).
 - **Panoramica**, vista Casa: in fondo c'è la sezione Fotovoltaico, con kWh
   prodotti oggi, kWh in auto e quota presa dal sole. Toccando il titolo si
   apre la dashboard Energia.
