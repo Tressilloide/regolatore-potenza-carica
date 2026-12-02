@@ -584,10 +584,10 @@ function mostraStoria() {
     $('g_vuoto').hidden = !vuoto;
     let nota = '';
     if (!vuoto && d.mancano_giorni > 0) {
-        nota = 'Mancano ' + (d.mancano_giorni === 1 ? 'un giorno' : d.mancano_giorni + ' giorni') + ' di dati: nel grafico sono buchi.';
+        nota = (d.mancano_giorni === 1 ? 'Manca un giorno' : 'Mancano ' + d.mancano_giorni + ' giorni') + ' di dati: nel grafico sono buchi.';
     } else if (!vuoto && d.mancano_min > 0) {
         const m = d.mancano_min;
-        nota = 'Mancano ' + (m === 1 ? 'un minuto' : m < 120 ? m + ' minuti' : durata(m * 60)) + ' di dati: nel grafico sono buchi.';
+        nota = (m === 1 ? 'Manca un minuto' : 'Mancano ' + (m < 120 ? m + ' minuti' : durata(m * 60))) + ' di dati: nel grafico sono buchi.';
     }
     if (d.copia_in_corso && (vuoto || d.mancano_giorni > 0 || (d.passato && d.mancano_min > 0)))
         nota += (nota ? ' ' : '') + 'Lo storico vecchio del datalogger si sta ancora copiando, dal giorno più recente indietro fino al 10/7/2024: i giorni che mancano arrivano da soli.';
