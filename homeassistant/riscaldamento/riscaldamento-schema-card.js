@@ -4,7 +4,7 @@
  * ============================================================================
  *
  *  Una card personalizzata (type: custom:riscaldamento-schema-card) con lo
- *  stesso schema della pagina /riscaldamento del Raspberry: pannelli solari,
+ *  stesso schema della pagina /riscaldamento del regolatore: pannelli solari,
  *  cisterna in garage e circuito della casa, con le misure di adesso.
  *
  *    - il colore della cisterna segue le sue sonde (blu sotto i 30 °C, rosso
@@ -16,7 +16,7 @@
  *      dell'entita' di Home Assistant, col suo grafico.
  *
  *  I dati sono quelli del dispositivo MQTT "Riscaldamento solare", che
- *  pubblica riscaldamento.py dal Raspberry. Le entita' si trovano da sole
+ *  pubblica riscaldamento.py dal server. Le entita' si trovano da sole
  *  dalla sigla: sensor.riscaldamento_solare_<nome>_t6 e' la sonda T6.
  *
  *  INSTALLAZIONE
@@ -24,8 +24,10 @@
  *    risorsa Lovelace: /local/riscaldamento/riscaldamento-schema-card.js, tipo "module"
  *    card:  type: custom:riscaldamento-schema-card
  *      animazione: true | false   il flusso nei tubi (true)
- *      pagina:     indirizzo della pagina del Raspberry, per il collegamento
- *                  sotto lo schema (nessuno)
+ *      pagina:     indirizzo della pagina del regolatore, per il collegamento
+ *                  sotto lo schema (nessuno). Se comincia coi due punti
+ *                  (":5000/riscaldamento") vale per il computer da cui si e'
+ *                  aperto Home Assistant: in casa e via Tailscale
  *      prefisso:   inizio degli id delle entita' (sensor.riscaldamento_solare_)
  *      entita:     { t6: sensor.altro_nome, ... } per forzarne qualcuna
  *
@@ -33,7 +35,7 @@
  * ============================================================================
  */
 
-const VERSIONE = '1.0.0';
+const VERSIONE = '1.1.0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const Base = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
 
@@ -47,12 +49,20 @@ const NOMI = {
   t4: 'Cisterna in fondo', t5: 'Mandata dalla cisterna', t3: 'Mandata al riscaldamento',
   t17: 'Ritorno dal riscaldamento', p17: 'Pressione del circuito', r3: 'Pompa del riscaldamento',
 };
-// Colori dell'acqua: freddo e caldo, per tema chiaro e scuro (come la pagina del Pi)
+// Colori dell'acqua: freddo e caldo, per tema chiaro e scuro (come la pagina del regolatore)
 const ACQUA = { chiaro: ['#2a78d6', '#d03b3b'], scuro: ['#3987e5', '#e66767'] };
 
 const nf1 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const nf2 = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat('it-IT', { maximumFractionDigits: 0 });
+
+/* ---------- il collegamento alla pagina del regolatore ---------- */
+// ":5000/riscaldamento" -> stesso computer di Home Assistant (la pagina e' solo http)
+export function indirizzoPagina(pagina, posizione) {
+  if (!pagina) return '';
+  if (pagina.startsWith(':')) return 'http://' + posizione.hostname + pagina;
+  return pagina;
+}
 
 /* ---------- colori: mescolati in OKLab, come color-mix() della pagina ---------- */
 function daHex(hex) {
@@ -407,7 +417,7 @@ class RiscaldamentoSchemaCard extends Base {
     const quando = this._ombra.querySelector('.quando');
     if (!disponibili) {
       quando.className = 'quando avviso';
-      quando.textContent = 'Centralina del riscaldamento non raggiungibile: niente dati dal Raspberry.';
+      quando.textContent = 'Centralina del riscaldamento non raggiungibile: niente dati dal server.';
     } else {
       quando.className = 'quando';
       const t = new Date(Math.max(...ultimo));
@@ -415,12 +425,13 @@ class RiscaldamentoSchemaCard extends Base {
         + ' · tocca una sonda per il grafico';
     }
     const altro = this._ombra.querySelector('.altro');
-    if (this._config.pagina && !altro.firstChild) {
+    const pagina = indirizzoPagina(this._config.pagina, window.location);
+    if (pagina && !altro.firstChild) {
       const a = document.createElement('a');
-      a.href = this._config.pagina;
+      a.href = pagina;
       a.target = '_blank';
       a.rel = 'noopener';
-      a.textContent = 'Pagina completa sul Raspberry ↗';
+      a.textContent = 'Pagina completa ↗';
       altro.appendChild(a);
     }
   }
