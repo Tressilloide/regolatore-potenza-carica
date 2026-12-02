@@ -1,20 +1,23 @@
 # Regolatore di potenza della ricarica
 
-Carica l'auto elettrica con il sole di casa. Un Raspberry Pi legge ogni pochi
-secondi quanto produce l'impianto fotovoltaico e quanto consuma la casa, e
-regola di conseguenza la potenza della colonnina EVR. Si può concedere all'auto
+Carica l'auto elettrica con il sole di casa. Un servizio sul server di casa
+legge ogni pochi secondi quanto produce l'impianto fotovoltaico e quanto
+consuma la casa, e regola di conseguenza la potenza della colonnina EVR. Si può concedere all'auto
 una quota di rete (per esempio per caricare di notte), senza mai far saltare il
 contatore. Si controlla da una pagina web e da Telegram, e i dati finiscono in
 Home Assistant e in un archivio al minuto sul server di casa.
 
-Stato al 10 novembre 2026: sul Pi gira il branch `main`, con l'algoritmo
-**classico** attivo e la modalità di carica **Sole + rete**. Dal 28 novembre
+Stato al 2 dicembre 2026: dalla sera del 2 dicembre tutto gira **sul server
+di casa** (192.168.1.36), in Docker, come app **Casa solare** di CasaOS
+(sezione 6); prima girava su un Raspberry Pi (192.168.1.23), che resta acceso,
+fermo, per tornare indietro ([MIGRAZIONE.md](MIGRAZIONE.md)). Gira il branch
+`main`, con l'algoritmo **classico** attivo e la modalità di carica **Sole +
+rete**. Dal 28 novembre
 2026 la pagina mostra in alto la ricarica in corso, ha una vista sintetica e
 una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16), con
 il grafico di ogni circuito. Dal 2 dicembre 2026 c'è anche la pagina del
 riscaldamento solare, la cisterna in garage con la sua centralina RESOL
-(4.17). Il piano per spostare tutto dal Pi al server è in
-[MIGRAZIONE.md](MIGRAZIONE.md).
+(4.17).
 
 ---
 
@@ -24,17 +27,19 @@ riscaldamento solare, la cisterna in garage con la sua centralina RESOL
 flowchart LR
     OWL["Sensore OWL Intuition-PV<br/>192.168.1.158"]
 
-    subgraph PI["Raspberry Pi 192.168.1.23 (solar_web.service)"]
-        REG["Regolatore<br/>classico o PID"]
-        PROT["Protezione<br/>del contatore"]
-        WEB["Pagina web :5000"]
-        BOT["Bot Telegram"]
-        PONTE["ponte_mqtt"]
-    end
-
     EVR["Colonnina EVR<br/>192.168.1.22"]
+    DL2["Datalogger RESOL DL2<br/>192.168.1.30"]
 
     subgraph SRV["Server di casa 192.168.1.36"]
+        subgraph APP["App CasaOS «Casa solare» (Docker)"]
+            REG["Regolatore<br/>classico o PID"]
+            PROT["Protezione<br/>del contatore"]
+            WEB["Pagina web :5000"]
+            BOT["Bot Telegram"]
+            PONTE["ponte_mqtt"]
+            EMP["emporia"]
+            RISC["riscaldamento"]
+        end
         OWLD["owl-fotovoltaico"]
         MOSQ["Mosquitto (MQTT)"]
         HA["Home Assistant"]
@@ -55,24 +60,34 @@ flowchart LR
     MOSQ --> ARCH
     ARCH --> FILES
     BOT <--> TG[("Telegram")]
+    EMP -- "HTTPS" --> CLOUD[("Cloud Emporia")]
+    RISC -- "HTTP" --> DL2
+    EMP -- "MQTT" --> MOSQ
+    RISC -- "MQTT" --> MOSQ
 ```
 
 | Componente | Indirizzo | Cosa fa |
 |---|---|---|
 | Sensore OWL Intuition-PV | 192.168.1.158 | Misura con pinze amperometriche consumo e produzione, fase per fase, e li trasmette in multicast sulla rete di casa |
-| Raspberry Pi | 192.168.1.23 | Fa girare `solar_web.service`: regolatore, protezione del contatore, pagina web, bot Telegram, invio dati al server |
 | Colonnina EVR 3 W | 192.168.1.22 | Carica l'auto alla potenza che le diciamo. Si comanda via HTTP (`index.json`) |
-| Server di casa ("serverbello") | 192.168.1.36 | Mosquitto e Home Assistant in Docker, il demone `owl-fotovoltaico`, il servizio `solare-archivio` e l'archivio dei dati |
+| Server di casa ("serverbello") | 192.168.1.36 | L'app di CasaOS **Casa solare**, tre container (sezione 6): il regolatore (protezione del contatore, pagina web su :5000, bot Telegram, invio dati via MQTT), emporia e riscaldamento. E poi Mosquitto e Home Assistant in Docker, il demone `owl-fotovoltaico`, il servizio `solare-archivio` e l'archivio dei dati |
+| Raspberry Pi | 192.168.1.23 | Fino al 2/12/2026 faceva girare il regolatore. Ora i suoi servizi sono fermi e disabilitati; codice e ambienti restano lì per tornare indietro ([MIGRAZIONE.md](MIGRAZIONE.md)) |
 | Telegram | | Comandi e notifiche (bot privato, risponde solo alla chat configurata) |
-| Datalogger RESOL DL2 | 192.168.1.30 | Legge la centralina del riscaldamento solare (la cisterna in garage). Il Pi lo interroga con un servizio a parte, solo per mostrarne i dati (4.17) |
+| Datalogger RESOL DL2 | 192.168.1.30 | Legge la centralina del riscaldamento solare (la cisterna in garage). Lo interroga il servizio riscaldamento, a parte, solo per mostrarne i dati (4.17) |
 
-Due catene indipendenti:
+Due catene separate, sullo stesso server:
 
-- **Regolazione** (Pi, colonnina): non dipende dal server. Se il server è
-  spento, l'auto carica lo stesso.
-- **Dati in Home Assistant** (server): produzione, consumi e rete li ascolta
-  il server direttamente dal sensore OWL. Se il Pi è spento, la dashboard
-  Energia funziona lo stesso; mancano solo i dati della ricarica.
+- **Regolazione** (regolatore e colonnina): non dipende da Mosquitto né da
+  Home Assistant. Se si fermano loro, l'auto carica lo stesso.
+- **Dati in Home Assistant:** produzione, consumi e rete li ascolta
+  `owl-fotovoltaico` direttamente dal sensore OWL. Se il regolatore è fermo,
+  la dashboard Energia funziona lo stesso; mancano solo i dati della ricarica.
+
+Ma il computer ora è uno solo: se il **server** si ferma (un riavvio, un
+guasto), la colonnina resta all'ultima potenza impostata, **senza protezione
+del contatore**, finché il regolatore non riparte. Docker lo fa ripartire da
+solo all'avvio del server. Un Raspberry "sentinella" che in quel caso porti
+la colonnina al minimo è una proposta aperta (MIGRAZIONE.md).
 
 ---
 
@@ -129,7 +144,7 @@ Comportamenti scoperti sul campo:
   arriva al massimo a ~11 kW anche con 22 kW concessi (limite del suo
   caricatore di bordo).
 - **Riaccensione:** quando torna alimentata, la colonnina **riparte da sola**
-  alla potenza minima. Il Pi se ne accorge e "adotta" la carica.
+  alla potenza minima. Il regolatore se ne accorge e "adotta" la carica.
 - **Pause e cambi di fase da sola:** può mettere in pausa l'auto ("Potenza
   disponibile insufficiente") e può passare da sola da trifase a monofase.
 - **Limite kWh:** non è ancora verificato se conta dall'inizio della sessione
@@ -138,7 +153,7 @@ Comportamenti scoperti sul campo:
 
 ---
 
-## 4. Il regolatore sul Raspberry
+## 4. Il regolatore
 
 File principali:
 
@@ -148,7 +163,7 @@ File principali:
 | `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`), i circuiti (`circuiti.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14, 4.16) |
 | `previsione.py` | Previsione del sole dalle statistiche e dal meteo di Home Assistant (4.15). Senza dipendenze esterne |
 | `homeassistant/riscaldamento/riscaldamento-schema-card.js` | Card di Home Assistant con lo schema del riscaldamento solare, come nella pagina (4.17) |
-| `homeassistant/previsione_meteo.yaml` | Pacchetto per Home Assistant che manda al Pi le nuvole previste (4.15) |
+| `homeassistant/previsione_meteo.yaml` | Pacchetto per Home Assistant che manda al regolatore le nuvole previste (4.15) |
 | `statistiche.py` | Statistiche di lungo periodo: dai campioni al minuto ai numeri della pagina Statistiche (4.14). Senza dipendenze esterne |
 | `regolatore_classico.py` | L'algoritmo classico. Senza dipendenze esterne, lo usa anche il simulatore |
 | `regolatore_pid.py` | L'algoritmo PID e lo stimatore dello scambio ogni 6 s. Senza dipendenze esterne, lo usa anche il simulatore |
@@ -156,18 +171,20 @@ File principali:
 | `pianificatore.py` | Modalità di carica e obiettivo kWh: decide la quota di rete per l'auto (4.4). Senza dipendenze esterne |
 | `test_regolatore.py` | Test automatici (sezione 6) |
 | `ponte_mqtt.py` | Invio dei dati al server (Home Assistant e archivio) |
-| `emporia.py`, `emporia.service` | Consumi dei circuiti di casa dal cloud Emporia: un servizio a parte, col suo ambiente Python (4.16) |
-| `riscaldamento.py`, `riscaldamento.service` | La cisterna solare dalla centralina RESOL: un servizio a parte, col suo ambiente Python (4.17) |
-| `MIGRAZIONE.md` | Il piano per spostare tutto dal Raspberry al server |
+| `emporia.py` | Consumi dei circuiti di casa dal cloud Emporia: un servizio a parte, col suo ambiente Python (4.16) |
+| `riscaldamento.py` | La cisterna solare dalla centralina RESOL: un servizio a parte, col suo ambiente Python (4.17) |
+| `server/` | Come gira sul server: `Dockerfile` (Python 3.13 e le librerie, `requirements*.txt`) e `docker-compose.yml` (i tre container, l'app di CasaOS). Sezione 6 |
+| `solar_web.service`, `emporia.service`, `riscaldamento.service` | Le unit di systemd del Raspberry, tenute per tornare indietro |
+| `MIGRAZIONE.md` | Lo spostamento dal Raspberry al server (2/12/2026) e come tornare indietro |
 | `simulatore_regolatore.py` | Prova gli algoritmi sul PC con i dati veri (sezione 7) |
 | `API_CENTRALINA.md` | Come funziona la colonnina, ricavato dal suo firmware |
-| `comandi.txt` | Comandi utili da lanciare sul Pi |
+| `comandi.txt` | Comandi utili (scritti per il Pi) |
 | `solaar_eric.py` | La prima versione dello script, tenuta come riferimento |
 
 ### 4.1 Come è organizzato il servizio
 
-Un solo processo Python (`solar_web.service`, avviato da systemd con
-`Restart=always`) con più thread:
+Un solo processo Python (`solar_webinterface.py` nel container
+`solare-regolatore`, che Docker fa ripartire se si ferma) con più thread:
 
 - **Ciclo principale:** riceve i pacchetti del sensore e a ogni pacchetto
   chiama `run_logic`, che decide la potenza.
@@ -184,8 +201,8 @@ Un solo processo Python (`solar_web.service`, avviato da systemd con
   ed evita i doppioni.
 - **Ponte MQTT** (thread di paho-mqtt).
 
-Fermato da systemd (SIGTERM), il servizio salva tutto e **non spegne la
-ricarica**. All'avvio, se l'auto sta già caricando, adotta la carica invece di
+Fermato (SIGTERM, con `docker compose stop` o `restart`), il servizio salva
+tutto e **non spegne la ricarica**. All'avvio, se l'auto sta già caricando, adotta la carica invece di
 interromperla.
 
 ### 4.2 Un passo di regolazione (`run_logic`)
@@ -381,12 +398,12 @@ aggiunge distacchi a quelli che la casa farebbe da sola.
 ### 4.8 Limite di energia (kWh)
 
 - **Come si imposta:** dalla pagina web (cursore e pulsante "Attiva/Disattiva
-  limite", oppure "Salva impostazioni") o con `/limite <kWh>`. Il Pi manda
+  limite", oppure "Salva impostazioni") o con `/limite <kWh>`. Il regolatore manda
   `L<kWh>` e rilegge per verificare.
 - **Lo stato mostrato:** è sempre quello **letto dalla colonnina**. Se la
   colonnina non risponde, il limite risulta "sconosciuto".
-- **Se cambia senza il Pi** (dal pannello della colonnina, o perché è stata
-  spenta e riaccesa): il Pi lo scrive nel log e lo adotta. Se un limite
+- **Se cambia senza il regolatore** (dal pannello della colonnina, o perché
+  è stata spenta e riaccesa): il regolatore lo scrive nel log e lo adotta. Se un limite
   attivo sparisce, arriva un avviso su Telegram.
 - **Riavvii:** un riavvio del servizio (anche un deploy) lascia il limite
   com'è. Lo disattivano solo "Re-inizializza wallbox" e `/reset`. Fino al
@@ -416,7 +433,8 @@ aggiunge distacchi a quelli che la casa farebbe da sola.
 
 ### 4.10 Pagina web
 
-`http://192.168.1.23:5000`. Dal 10/11/2026 la pagina sta nella cartella
+`http://192.168.1.36:5000` (via Tailscale `http://100.113.88.90:5000`; dalla
+home di CasaOS, l'icona "Casa solare"). Dal 10/11/2026 la pagina sta nella cartella
 `web/` (prima era una stringa dentro `solar_webinterface.py`) e non carica
 nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 
@@ -469,7 +487,7 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
   servizio**.
 - Tema chiaro, scuro o automatico (pulsante in alto a destra). Si può
   aggiungere alla schermata Home del telefono.
-- A pagina nascosta il browser smette di interrogare il Pi.
+- A pagina nascosta il browser smette di interrogare il regolatore.
 
 | Indirizzo | Cosa fa |
 |---|---|
@@ -568,13 +586,19 @@ Le altre restano nel codice. Le più importanti:
 | `ADOTTA_CARICA_IN_CORSO` | True | All'avvio non interrompe una carica in corso |
 | `ORA_RIEPILOGO` | 23 | Ora del riepilogo su Telegram |
 
-Il file `.env` (non versionato) contiene `API_KEY` e `CHAT_ID` del bot
-Telegram e `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` per il
-server.
+Il file `.env` (non versionato, permessi 600) contiene:
 
-### 4.13 File sul Pi
+- `API_KEY` e `CHAT_ID` del bot Telegram;
+- `MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD` per Mosquitto (sul
+  server `MQTT_HOST=127.0.0.1`);
+- `OWL_INTERFACCIA`: l'indirizzo del computer su cui ascoltare il multicast del
+  sensore (sul server 192.168.1.36; senza, vale quello del Pi);
+- le credenziali di Emporia (4.16) e del DL2 (4.17).
 
-Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
+### 4.13 File sul server
+
+Cartella `/home/tressilloide/solar/regolatore-potenza-carica` (lo stesso
+percorso che aveva sul Pi), montata nei container:
 
 | File | Contenuto |
 |---|---|
@@ -586,15 +610,18 @@ Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
 | `sessioni.json` | Ultime 200 sessioni di ricarica |
 | `pianificazione.json` | Obiettivo in corso |
 | `stato_energia.json` | Contatori di oggi, per ripartire dopo un riavvio |
-| `venv/` | L'ambiente Python del servizio |
+| `.env` | Credenziali e indirizzi (4.12), permessi 600 |
 | `emporia.json` | Gli ultimi consumi dei circuiti, scritti da `emporia.py` ogni minuto (4.16) |
 | `emporia_token.json` | I token di accesso a Emporia (permessi 600) |
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
 | `emporia_storia/` | Lo storico al minuto di ogni canale, oggi e ieri, un file al giorno (4.16) |
-| `venv-emporia/` | L'ambiente Python di `emporia.py` (PyEmVue), separato da quello del regolatore |
 | `riscaldamento.json` | Le ultime misure della cisterna solare, scritte da `riscaldamento.py` ogni minuto (4.17) |
 | `riscaldamento_storia/` | Lo storico al minuto delle sonde, 8 giorni, un file al giorno (4.17) |
-| `venv-riscaldamento/` | L'ambiente Python di `riscaldamento.py` (solo paho-mqtt) |
+
+Gli ambienti Python non stanno nella cartella ma nell'immagine Docker
+`solare-python:3.13`: `/opt/venv` (regolatore), `/opt/venv-emporia`,
+`/opt/venv-riscaldamento`. Sul Pi restano `venv/`, `venv-emporia/` e
+`venv-riscaldamento/`.
 
 ### 4.15 Previsione del sole
 
@@ -615,7 +642,7 @@ met.no (`weather.forecast_home`): il pacchetto
 `homeassistant/previsione_meteo.yaml` le pubblica ogni ora su
 `solare/previsione/meteo` (retained). Va copiato in `config/packages/` di
 Home Assistant (installato l'11/11/2026 come `solare_previsione.yaml`); se
-manca, la previsione resta quella dallo storico. Il Pi non interroga nessun
+manca, la previsione resta quella dallo storico. Il regolatore non interroga nessun
 servizio su internet.
 
 La pagina mostra il sole previsto ora per ora nella scheda Oggi. Ogni sera
@@ -627,7 +654,7 @@ fidarsene.
 
 ### 4.14 Statistiche
 
-`http://192.168.1.23:5000/statistiche` (dal pannello: l'icona con le tre
+`http://192.168.1.36:5000/statistiche` (dal pannello: l'icona con le tre
 barre in alto, o "Tutte le statistiche" nella scheda degli ultimi 14 giorni).
 Una pagina sola per tutto lo storico, con un filtro di periodo che vale per
 ogni scheda: 7, 30, 90 giorni, l'anno, tutto, un mese preciso, oppure un
@@ -687,7 +714,7 @@ con 16 sensori sulle linee del quadro (P2-Luci, PT-Prese, Frigo,
 Lavastoviglie, PompaFV...) più quello sul generale. Si vede dall'app
 Emporia Energy, e dal 28/11/2026 anche:
 
-- nella pagina `/circuiti` del Pi (pulsante con la spina in alto nel
+- nella pagina `/circuiti` (pulsante con la spina in alto nel
   pannello);
 - su Telegram con `/emporia` (4.11);
 - in Home Assistant, dispositivo **Emporia**, e nella dashboard Energia,
@@ -699,11 +726,9 @@ Emporia Energy, e dal 28/11/2026 anche:
   (marzo 2026). L'unica strada senza toccare il dispositivo è il cloud, con
   le credenziali dell'app; l'altra sarebbe riprogrammarlo con ESPHome, ma
   si perderebbe l'app.
-- **Un servizio a parte.** `emporia.py` gira come `emporia.service`, con il
-  suo ambiente Python (`venv-emporia/`, con PyEmVue e paho-mqtt) e con
-  priorità bassa. Usa circa 65 MB: il tetto di 200 MB di `emporia.service`
-  non vale, perché sul kernel del Pi il controllo della memoria dei servizi
-  è spento.
+- **Un servizio a parte.** `emporia.py` gira nel container `solare-emporia`,
+  col suo ambiente Python (PyEmVue e paho-mqtt), priorità bassa e un tetto
+  di 200 MB. Usa circa 65 MB.
   - Ogni minuto chiede al cloud la potenza media dell'ultimo minuto di ogni
     circuito, ogni 2 minuti i kWh di oggi.
   - Scrive tutto in `emporia.json` (scrittura atomica) e lo pubblica su
@@ -712,9 +737,9 @@ Emporia Energy, e dal 28/11/2026 anche:
     l'errore nel file lasciando gli ultimi numeri.
 - **Lo storico per i grafici.** `emporia.py` tiene anche i valori di ogni
   minuto di oggi e di ieri in `emporia_storia/AAAA-MM-GG.jsonl`.
-  - Una riga breve al minuto (circa 300 byte) aggiunta in coda: sulla scheda
-    SD del Pi non si riscrive mai un file intero. I file prima di ieri si
-    cancellano da soli.
+  - Una riga breve al minuto (circa 300 byte) aggiunta in coda: non si
+    riscrive mai un file intero (era pensato per la scheda SD del Pi). I
+    file prima di ieri si cancellano da soli.
   - Il dato "ultimo minuto" del cloud è quello finito due minuti prima (provato:
     alle 18:28 era quello delle 18:26). Per questo il giro è al secondo 15 di
     ogni minuto, lontano dal cambio di minuto.
@@ -766,18 +791,14 @@ Emporia Energy, e dal 28/11/2026 anche:
   - I buchi nei dati restano buchi, e sotto c'è la tabella dei numeri.
   - Il grafico si aggiorna ogni minuto e si chiude anche col tasto Indietro
     del telefono. Il periodo scelto viene ricordato.
-- **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` del Pi.
+- **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` (4.12).
 
 ```sh
-# sul Pi, la prima volta (o dopo aver cambiato emporia.service)
+# sul server
+docker logs --tail 20 solare-emporia                          # cosa fa
 cd /home/tressilloide/solar/regolatore-potenza-carica
-python3 -m venv venv-emporia && ./venv-emporia/bin/pip install pyemvue paho-mqtt==2.1.0
-sudo cp emporia.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now emporia.service
-
-journalctl -u emporia.service -n 20 -o cat      # cosa fa
-cat emporia.json                                # gli ultimi dati
-tail -n 2 emporia_storia/$(date +%F).jsonl      # gli ultimi minuti dello storico
+cat emporia.json                                              # gli ultimi dati
+tail -n 2 emporia_storia/$(TZ=Europe/Rome date +%F).jsonl     # gli ultimi minuti dello storico
 ```
 
 ### 4.17 Riscaldamento solare (la cisterna in garage)
@@ -834,8 +855,9 @@ Da sapere:
 **Un servizio a parte.** Come Emporia, la cisterna non c'entra con la
 ricarica:
 
-- `riscaldamento.py` gira come `riscaldamento.service`, con il suo ambiente
-  Python (`venv-riscaldamento/`, solo paho-mqtt) e priorità bassa. Usa ~30 MB.
+- `riscaldamento.py` gira nel container `solare-riscaldamento`, col suo
+  ambiente Python (solo paho-mqtt), priorità bassa e un tetto di 150 MB. Usa
+  ~30 MB.
 - Legge il DL2 ogni minuto, al secondo 40, e scrive `riscaldamento.json`
   (scrittura atomica). Se il DL2 non risponde, riprova dopo 1, 2, 4... fino a
   15 minuti e lo scrive nel file.
@@ -885,9 +907,11 @@ ricarica:
 - in alto lo schema dell'impianto, lo stesso della pagina, con la card
   `custom:riscaldamento-schema-card` (sorgente in
   `homeassistant/riscaldamento/`, installata in `/config/www/riscaldamento/`,
-  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.0.0`). Trova
+  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.1.0`). Trova
   da sola le entità dalla sigla; un tocco su una sonda apre il suo dettaglio
-  di HA, col grafico;
+  di HA, col grafico. Sotto c'è il collegamento alla pagina: con
+  `pagina: ":5000/riscaldamento"` la card lo costruisce sull'indirizzo da cui
+  si è aperto Home Assistant, quindi funziona in casa e via Tailscale;
 - i riquadri di adesso, la cisterna in 7 giorni, pannelli e casa in 48 ore e
   il calore dal sole giorno per giorno (30 giorni);
 - in Casa, il titolo della sezione "Riscaldamento solare" apre questa scheda.
@@ -896,37 +920,35 @@ Per aggiornare la card: copiare il file in `/config/www/riscaldamento/` e
 alzare il `?v=` della risorsa (Impostazioni → Dashboard → Risorse), se no il
 browser tiene la versione vecchia.
 
-**Credenziali:** `RESOL_URL`, `RESOL_UTENTE` e `RESOL_PASSWORD` nel `.env` del
-Pi.
+**Credenziali:** `RESOL_URL`, `RESOL_UTENTE` e `RESOL_PASSWORD` nel `.env`
+(4.12).
 
 ```sh
-# sul Pi, la prima volta (o dopo aver cambiato riscaldamento.service)
+# sul server
+docker logs --tail 20 solare-riscaldamento                        # cosa fa
 cd /home/tressilloide/solar/regolatore-potenza-carica
-python3 -m venv venv-riscaldamento && ./venv-riscaldamento/bin/pip install paho-mqtt==2.1.0
-sudo cp riscaldamento.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now riscaldamento.service
-
-journalctl -u riscaldamento.service -n 20 -o cat    # cosa fa
-cat riscaldamento.json                              # le ultime misure
-tail -n 2 riscaldamento_storia/$(date +%F).jsonl    # gli ultimi minuti dello storico
+cat riscaldamento.json                                            # le ultime misure
+tail -n 2 riscaldamento_storia/$(TZ=Europe/Rome date +%F).jsonl   # gli ultimi minuti dello storico
 ```
 
 ---
 
 ## 5. Dati verso Home Assistant e archivio sul server
 
-### 5.1 Dal Pi: `ponte_mqtt.py`
+### 5.1 Dal regolatore: `ponte_mqtt.py`
 
-Il Pi pubblica su Mosquitto del server (192.168.1.36:1883, utente
-`solare_pi`), con QoS 1:
+Il regolatore pubblica su Mosquitto (dal server stesso, 127.0.0.1:1883, utente
+`solare_pi`), con QoS 1. Il "pi" nei nomi viene da quando girava sul
+Raspberry: argomenti, utente e dispositivo restano questi, perché Home
+Assistant e l'archivio li conoscono così.
 
 | Topic | Contenuto |
 |---|---|
-| `solare/pi/online` | `online` / `offline` (retained, ultimo messaggio automatico se il Pi sparisce) |
+| `solare/pi/online` | `online` / `offline` (retained, ultimo messaggio automatico se il regolatore sparisce) |
 | `solare/pi/stato` | Un JSON al minuto, subito dopo ogni `electricity` (retained) |
 | `solare/pi/sessione` | L'ultima sessione di ricarica chiusa (retained) |
 | `solare/pi/controlli` | Modalità, prelevabile e obiettivo (retained), a ogni cambio e ogni minuto |
-| `solare/pi/cmd/<comando>` | **Comandi** verso il Pi, non retained: `modalita` (`sole`/`misto`/`preset`), `preset` (nome), `calma` (`on`/`off`), `prelevabile` (W), `obiettivo` (`15 7:30` o `off`) |
+| `solare/pi/cmd/<comando>` | **Comandi** verso il regolatore, non retained: `modalita` (`sole`/`misto`/`preset`), `preset` (nome), `calma` (`on`/`off`), `prelevabile` (W), `obiettivo` (`15 7:30` o `off`) |
 | `homeassistant/device/colonnina_pi/config` | Annuncio automatico per Home Assistant (MQTT Discovery) |
 
 Il JSON al minuto contiene:
@@ -936,13 +958,13 @@ Il JSON al minuto contiene:
 - **pianificazione:** `modalita`,
   `quota_rete_auto_w`, e con un obiettivo `obiettivo_kwh` e
   `obiettivo_fatti_kwh`;
-- **sole e rete come li vede il Pi:** `produzione_w`, `consumo_w`,
+- **sole e rete come li vede il regolatore:** `produzione_w`, `consumo_w`,
   `prelievo_w`, le sei fasi, e media/minimo/massimo della produzione nel
   minuto;
-- **contatori di oggi** del Pi e del sensore OWL.
+- **contatori di oggi** del regolatore e del sensore OWL.
 
-Se il server non risponde, i messaggi restano in coda sul Pi (fino a una
-settimana) e partono alla riconnessione.
+Se Mosquitto non risponde, i messaggi restano in coda nel regolatore (fino a
+una settimana) e partono alla riconnessione.
 
 In Home Assistant compare il dispositivo **Colonnina**:
 
@@ -970,7 +992,7 @@ Senza aggiornamenti per 5 minuti i sensori diventano "non disponibili".
 
 Con i comandi Home Assistant può anche automatizzare: per esempio
 "preset Veloce quando serve l'auto carica in fretta", o un obiettivo pubblicando su
-`solare/pi/cmd/obiettivo`. Il Pi valida ogni comando come quelli di
+`solare/pi/cmd/obiettivo`. Il regolatore valida ogni comando come quelli di
 Telegram, scrive nel log chi l'ha dato (`[HOME ASSISTANT]`) e ignora i
 messaggi retained. Mosquitto non ha ACL: qualunque utente del broker può
 mandare comandi.
@@ -979,7 +1001,7 @@ mandare comandi.
 
 Demone Python (`/usr/local/bin/owl-fotovoltaico`, servizio systemd
 `owl-fotovoltaico.service`, utente `tressilloide`). Ascolta **direttamente**
-il multicast del sensore OWL, senza passare dal Pi.
+il multicast del sensore OWL, senza passare dal regolatore.
 
 - A ogni `electricity` usa i contatori del giorno del sensore per calcolare
   l'energia del minuto. Prelievo e immissione sono il **netto delle tre
@@ -999,7 +1021,7 @@ il multicast del sensore OWL, senza passare dal Pi.
 ### 5.3 Sul server: `solare-archivio`
 
 Servizio (`/usr/local/bin/solare-archivio`) che con `mosquitto_sub` (sessione
-persistente, QoS 1) scrive su disco tutto ciò che pubblica il Pi. Se il
+persistente, QoS 1) scrive su disco tutto ciò che pubblica il regolatore. Se il
 servizio è fermo, Mosquitto conserva fino a 1000 messaggi (circa 16 ore).
 
 Archivio in `/DATA/Documents/solare` (circa 1 MB al mese):
@@ -1008,7 +1030,7 @@ Archivio in `/DATA/Documents/solare` (circa 1 MB al mese):
 |---|---|---|
 | `owl/AAAA-MM.jsonl` | owl-fotovoltaico | Un JSON al minuto: potenze per fase, energia del minuto, contatori del sensore, totali, segnale e batteria |
 | `owl/contatori.json` | owl-fotovoltaico | Totali del demone. Non cancellarlo: si ripartirebbe da zero |
-| `pi/AAAA-MM.jsonl` | solare-archivio | Il JSON al minuto del Pi (5.1) |
+| `pi/AAAA-MM.jsonl` | solare-archivio | Il JSON al minuto del regolatore (5.1; la cartella si chiama ancora `pi`) |
 | `sessioni.jsonl` | solare-archivio | Una riga per sessione di ricarica |
 | `pregresso-dal-pi-20261028/` | copia una tantum | Storico del Pi prima del 28/10/2026. Fino a quel giorno i suoi contatori sottostimavano di circa il 14% |
 
@@ -1046,11 +1068,20 @@ Home Assistant 2026.11 in Docker, configurazione in
 
 ### 5.5 Credenziali (dove stanno, mai qui)
 
-- Bot Telegram e utente MQTT del Pi (`solare_pi`): nel `.env` del Pi.
-- Account dell'app Emporia Energy (`EMPORIA_EMAIL`, `EMPORIA_PASSWORD`): nel
-  `.env` del Pi; i token che ne ricava `emporia.py` in `emporia_token.json`.
-- Datalogger RESOL della cisterna (`RESOL_URL`, `RESOL_UTENTE`,
-  `RESOL_PASSWORD`): nel `.env` del Pi.
+Tutte nel `.env` della cartella del progetto sul server
+(`/home/tressilloide/solar/regolatore-potenza-carica/.env`, permessi 600; il
+Pi ne tiene la copia di prima, per tornare indietro):
+
+- bot Telegram e utente MQTT del regolatore (`solare_pi`);
+- account dell'app Emporia Energy (`EMPORIA_EMAIL`, `EMPORIA_PASSWORD`); i
+  token che ne ricava `emporia.py` in `emporia_token.json`, accanto (600);
+- datalogger RESOL della cisterna (`RESOL_URL`, `RESOL_UTENTE`,
+  `RESOL_PASSWORD`).
+
+Mai in `server/docker-compose.yml`: le variabili d'ambiente dei container si
+leggono con `docker inspect`, e quindi finirebbero nei backup del server.
+
+Gli altri:
 - Utente MQTT dei servizi del server (`solare_archivio`): in
   `/etc/solare/mosquitto_sub` e `/etc/solare/mosquitto_pub` (permessi 600).
 - Utenti di Mosquitto: `password.txt` del container Mosquitto.
@@ -1063,95 +1094,71 @@ toglierli, sono in `~/homelab-staging/solare/LEGGIMI.md` sul server.
 
 ## 6. Deploy e manutenzione
 
-Il Pi ha la stessa cartella git del repo, sul branch `main`. Si accede con
-`ssh -i ~/.ssh/solarpi -o IdentitiesOnly=yes tressilloide@192.168.1.23`.
+Dal 2/12/2026 il progetto gira **sul server di casa** (192.168.1.36), come
+app di CasaOS **Casa solare**: tre container Docker, in `server/docker-compose.yml`.
 
-Deploy dal PC senza passare da GitHub:
+| Container | Programma | Ambiente Python |
+|---|---|---|
+| `solare-regolatore` | `solar_webinterface.py` | `/opt/venv` |
+| `solare-emporia` | `emporia.py` (4.16) | `/opt/venv-emporia` |
+| `solare-riscaldamento` | `riscaldamento.py` (4.17) | `/opt/venv-riscaldamento` |
+
+- **L'immagine** `solare-python:3.13` (`server/Dockerfile`) contiene solo
+  Python 3.13 e le librerie, alle stesse versioni che c'erano sul Pi
+  (`server/requirements*.txt`, dal suo `pip freeze`).
+- **Codice e file di stato** sono la cartella
+  `/home/tressilloide/solar/regolatore-potenza-carica`, un clone git montato
+  nei container allo stesso percorso: per un deploy si aggiorna la cartella e
+  si riavvia, senza ricostruire l'immagine.
+- **Rete dell'host** (il multicast del sensore e la porta 5000), utente
+  `tressilloide` (1000), ora italiana (`TZ=Europe/Rome`: il server è in UTC).
+- **Segreti** solo nel `.env` della cartella (5.5), mai nel compose.
+- **CasaOS** mostra l'app da solo, con l'icona (`web/icona.svg`) e il
+  collegamento alla porta 5000 sull'indirizzo con cui si è aperto il
+  pannello (`x-casaos` nel compose). Da CasaOS la si può fermare e
+  riavviare, ma non va modificata né disinstallata dal pannello: si gestisce
+  dal compose.
+- **Ripartono da soli** se si fermano e all'avvio del server
+  (`restart: unless-stopped`). Il monitoraggio del server avvisa su Telegram
+  se un container è fermo e anche quando si riavvia: dopo un deploy quel
+  messaggio è normale.
+- **Log:** `docker compose logs`, oppure `journalctl -t solare-regolatore`.
+
+**Due cartelle.** Si lavora nel clone di sviluppo,
+`/DATA/Documents/claude/regolatore-potenza-carica` (per Claude Code: `cd` lì,
+poi `claude`). Quello che gira è l'altro clone, in
+`/home/tressilloide/solar/regolatore-potenza-carica`: il suo `origin` è il
+clone di sviluppo, che a sua volta lo chiama `server`.
 
 ```sh
-# dal PC (Git Bash)
-GIT_SSH_COMMAND="ssh -i ~/.ssh/solarpi -o IdentitiesOnly=yes" \
-  git push ssh://tressilloide@192.168.1.23/home/tressilloide/solar/regolatore-potenza-carica main:tmp/main
-
-# sul Pi
-cd /home/tressilloide/solar/regolatore-potenza-carica
-git merge --ff-only tmp/main && git branch -D tmp/main
-./venv/bin/python3 -m py_compile *.py
-sudo systemctl restart solar_web.service
-```
-
-In alternativa, sul Pi, `git pull` da GitHub. Si lavora anche direttamente sul
-Pi: prima di fondere un branch, controllare che `main` non sia andato avanti.
-
-### Dal server di casa (192.168.1.36)
-
-Sul server c'è un clone del progetto in
-`/DATA/Documents/claude/regolatore-potenza-carica`, per lavorarci anche con
-Claude Code direttamente da lì:
-
-```sh
-ssh tressilloide@192.168.1.36
+# 1. nel clone di sviluppo: i test nell'immagine (senza rete), poi il commit
 cd /DATA/Documents/claude/regolatore-potenza-carica
-claude
+docker run --rm --network none -u 1000:1000 -v "$PWD":/prova -w /prova \
+  solare-python:3.13 /opt/venv/bin/python -m unittest test_regolatore
+git commit -am "..."
+
+# 2. prima di riavviare il regolatore: l'auto sta caricando?
+curl -s http://127.0.0.1:5000/api/data \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["status"]["in_carica"])'
+
+# 3. il clone che gira prende i commit, poi si riavvia solo cio' che e' cambiato
+cd /home/tressilloide/solar/regolatore-potenza-carica
+git pull --ff-only
+cd server
+docker compose restart regolatore      # oppure emporia, riscaldamento
+docker compose logs --tail 30 regolatore
+
+# 4. GitHub, dal clone di sviluppo
+git push origin main
 ```
 
-**Accesso al Pi.** Dal server si entra nel Pi con `ssh pi`, senza password:
+- Se cambiano `server/Dockerfile` o `server/requirements*.txt`:
+  `docker compose build && docker compose up -d`.
+- Se cambia solo `server/docker-compose.yml`: `docker compose up -d` (ricrea
+  i container cambiati).
+- Il pulsante "Re-inizializza wallbox" e `/reset` restano come prima.
 
-| Dove | Cosa |
-|---|---|
-| Server, `~/.ssh/solarpi` | Chiave privata dedicata (ed25519, senza passphrase) |
-| Server, `~/.ssh/config` | Alias `pi` (anche `solarpi`, `raspberry`): 192.168.1.23, utente `tressilloide`, chiave `~/.ssh/solarpi` |
-| Server, `~/.ssh/known_hosts` | Chiave host del Pi, impronta `SHA256:HnqQm701gsT5UHn+DeXDaLlQvMNa8QbXwkV7VYOl514` |
-| Pi, `~/.ssh/authorized_keys` | Chiave pubblica del server, riga con il commento `serverbello-claude` |
-
-Sul Pi `sudo` non chiede password, quindi da lì si può anche riavviare il
-servizio. Prove rapide dal server:
-
-```sh
-ssh pi 'hostname; systemctl is-active solar_web.service'
-ssh pi 'journalctl -u solar_web.service -n 30 -o cat'
-```
-
-Per revocare l'accesso del server basta togliere dal Pi la riga
-`serverbello-claude` in `~/.ssh/authorized_keys`.
-
-**Deploy dal server.** Nel clone c'è il remote git `pi`, che punta alla
-cartella del progetto sul Pi:
-
-```sh
-# sul server, nella cartella del clone
-git push pi main:tmp/main
-ssh pi 'cd /home/tressilloide/solar/regolatore-potenza-carica \
-  && git merge --ff-only tmp/main && git branch -D tmp/main \
-  && ./venv/bin/python3 -m py_compile *.py'
-ssh pi 'sudo systemctl restart solar_web.service'
-```
-
-**Test.** `python3 -m unittest -v test_regolatore` prova pianificatore,
-protezione, regolatore classico e statistiche ovunque. I test del servizio (sessioni,
-API web, pagina) richiedono le librerie del venv del Pi; sul server non ci
-sono (né pip né venv), quindi li si lancia sul Pi in una cartella a parte,
-senza toccare il servizio:
-
-```sh
-ssh pi 'rm -rf /tmp/prova-regolatore && mkdir /tmp/prova-regolatore'
-scp -r *.py web pi:/tmp/prova-regolatore/
-ssh pi 'cd /tmp/prova-regolatore && MPLCONFIGDIR=/tmp/prova-regolatore/.mpl \
-  /home/tressilloide/solar/regolatore-potenza-carica/venv/bin/python -m unittest -v test_regolatore'
-```
-
-Da sapere sul clone del server:
-
-- **Commit e GitHub:** nome ed email di git sono configurati e il push su
-  GitHub (`origin`, via SSH) funziona.
-- **Configurazione sul server:** la descrizione completa è in
-  `/mnt/nas-hdd/backups/SERVER.md`, capitoli 13 e 17.
-
-Se cambia `emporia.py` va riavviato il suo servizio, a parte:
-`sudo systemctl restart emporia.service`. Lo stesso per `riscaldamento.py`:
-`sudo systemctl restart riscaldamento.service`. Il regolatore no.
-
-Dopo un riavvio:
+Dopo un riavvio (del container o del server):
 
 - la carica in corso continua;
 - il limite kWh resta com'è sulla colonnina;
@@ -1160,31 +1167,58 @@ Dopo un riavvio:
   I kWh di prima restano nei contatori del giorno, non nella riga della
   sessione. Visto il 2/12/2026: riavvio alle 11:40 con l'auto a 10,8 kW, la
   carica è continuata, i ~17 kWh dalle 10:29 non hanno una sessione loro.
+- Meglio non riavviare alle 20 e alle 23: previsione del giorno dopo e
+  riepilogo su Telegram verrebbero rifatti.
 
-Comandi utili sul Pi (altri in `comandi.txt`):
-
-```sh
-journalctl -u solar_web.service -f -o cat          # log in diretta
-systemctl status solar_web.service                 # stato del servizio
-curl -s http://192.168.1.22/index.json             # stato grezzo della colonnina
-```
-
-Sul server:
+Comandi utili sul server:
 
 ```sh
+cd /home/tressilloide/solar/regolatore-potenza-carica/server
+docker compose ps                                   # i tre container
+docker compose logs -f regolatore                   # log in diretta
+curl -s http://192.168.1.22/index.json              # stato grezzo della colonnina
 systemctl status owl-fotovoltaico solare-archivio
 tail -1 /DATA/Documents/solare/owl/$(date +%Y-%m).jsonl
 ```
 
-Librerie del venv sul Pi: python-telegram-bot 22.7, Flask 3.1, requests,
-matplotlib, python-dotenv, paho-mqtt 2.1. Il Pi è un aarch64 con Debian 13.
+Librerie: python-telegram-bot 22.7, Flask 3.1.3, requests, matplotlib,
+python-dotenv, paho-mqtt 2.1 (regolatore); PyEmVue 0.18.9 (emporia);
+paho-mqtt 2.1 (riscaldamento). Il server è un x86-64 con Ubuntu 24.04.
+
+### Il Raspberry (192.168.1.23)
+
+Fino al 2/12/2026 il progetto girava lì, con tre unit di systemd
+(`solar_web.service`, `emporia.service`, `riscaldamento.service`, nel repo).
+Ora sono **ferme e disabilitate**, ma il Pi resta acceso con il codice
+dell'ultima versione che ci girava (tag `pi-2026-12-02`), i suoi venv e la
+copia dei file di stato: per tornare indietro, MIGRAZIONE.md.
+
+Dal server si entra nel Pi con `ssh pi`, senza password:
+
+| Dove | Cosa |
+|---|---|
+| Server, `~/.ssh/solarpi` | Chiave privata dedicata (ed25519, senza passphrase) |
+| Server, `~/.ssh/config` | Alias `pi` (anche `solarpi`, `raspberry`): 192.168.1.23, utente `tressilloide`, chiave `~/.ssh/solarpi` |
+| Server, `~/.ssh/known_hosts` | Chiave host del Pi, impronta `SHA256:HnqQm701gsT5UHn+DeXDaLlQvMNa8QbXwkV7VYOl514` |
+| Pi, `~/.ssh/authorized_keys` | Chiave pubblica del server, riga con il commento `serverbello-claude` |
+
+Sul Pi `sudo` non chiede password. Per revocare l'accesso del server basta
+togliere dal Pi la riga `serverbello-claude` in `~/.ssh/authorized_keys`. Nel
+clone di sviluppo resta anche il remote git `pi`.
+
+Sul Pi gira anche un Immich 2.7.2 in Docker, che non c'entra con questo
+progetto.
+
+**Commit e GitHub:** nome ed email di git sono configurati nel clone di
+sviluppo e il push su GitHub (`origin`, via SSH) funziona. La descrizione
+completa del server è in `/mnt/nas-hdd/backups/SERVER.md`, capitoli 13 e 17.
 
 ---
 
 ## 7. Simulatore
 
 `simulatore_regolatore.py` prova gli algoritmi sul PC, senza toccare niente.
-Usa produzione e consumi veri (`storico.jsonl` del Pi, o l'archivio del
+Usa produzione e consumi veri (`storico.jsonl` del regolatore, o l'archivio del
 server) e riproduce:
 
 - i pacchetti del sensore (`solar` ogni 6 s, `electricity` ogni 60 s, fase
@@ -1199,7 +1233,7 @@ python simulatore_regolatore.py storico.jsonl --taratura # griglia di parametri 
 ```
 
 Classico, PID e protezione del contatore vengono importati dagli stessi
-file del Pi. Resta una copia solo dei filtri di `WallboxController._set_power`
+file del regolatore. Resta una copia solo dei filtri di `WallboxController._set_power`
 (`FintaWallbox`): se si cambiano quelli, va aggiornata anche lì.
 
 Per avere più giorni si può costruire un file nello stesso formato dagli
@@ -1222,4 +1256,4 @@ arrivava a 137 giorni.
 - **Classico al minimo:** durante i 60 s al minimo non risale anche se torna
   il sole.
 - **Colonnina spenta la sera:** di notte risulta "non raggiungibile". Quando
-  torna alimentata riparte da sola al minimo e il Pi adotta la carica.
+  torna alimentata riparte da sola al minimo e il regolatore adotta la carica.
