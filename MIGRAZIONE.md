@@ -148,8 +148,9 @@ sessioni e contatori con quelli del Pi.
 
 **Indirizzo nuovo delle pagine:** `http://192.168.1.36:5000` (anche via
 Tailscale, `100.113.88.90:5000`). Da aggiornare i segnalibri, l'icona sul
-telefono e, nella Panoramica di HA (vista Casa), il titolo della sezione
-"Riscaldamento solare", che apre `http://192.168.1.23:5000/riscaldamento`.
+telefono e, nella Panoramica di HA, vista Riscaldamento, il titolo dello
+schema e l'opzione `pagina` della card, che puntano a
+`http://192.168.1.23:5000/riscaldamento`.
 
 ### Tornare indietro
 
