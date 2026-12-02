@@ -1,0 +1,89 @@
+/* Pagina Riscaldamento: dialogo, elenco e riquadri arrivano da circuiti.css
+   e app.css; qui lo schema dell'impianto e i gruppi di sonde. */
+:root {
+    --caldo: #d03b3b;
+    --freddo: #2a78d6;
+    /* la cisterna nel grafico: dall'alto (scuro) al fondo (chiaro), un colore solo */
+    --c-cisterna: #6e1e00, #843312, #9a4729, #b15c3d, #c97152, #e18667, #f99c7c;
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --caldo: #e66767;
+        --freddo: #3987e5;
+        --c-cisterna: #fecfbb, #e8baa6, #d2a692, #bd927e, #a97e6b, #946b59, #805846;
+    }
+}
+:root[data-theme="dark"] {
+    --caldo: #e66767;
+    --freddo: #3987e5;
+    --c-cisterna: #fecfbb, #e8baa6, #d2a692, #bd927e, #a97e6b, #946b59, #805846;
+}
+
+.riquadro span small { display: block; color: var(--testo-3); font-size: .7rem; margin-top: 1px; }
+
+/* ---------- schema ---------- */
+.schema-scorri { margin: 4px -6px 0; padding: 0 6px; }
+.schema { display: block; width: 100%; height: auto; font-family: inherit; }
+.schema .tubo { fill: none; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+.schema .tubo.caldo { stroke: color-mix(in srgb, var(--caldo) 70%, var(--superficie)); }
+.schema .tubo.freddo { stroke: color-mix(in srgb, var(--freddo) 70%, var(--superficie)); }
+.schema .tubo.tratteggio { stroke-dasharray: 8 5; stroke-linecap: butt; }
+/* il flusso: tratteggio chiaro che scorre sopra il tubo quando la pompa gira */
+.schema .flusso { fill: none; stroke: var(--superficie); stroke-width: 1.6; stroke-dasharray: 3 11; opacity: 0; stroke-linecap: round; }
+.schema .circuito.attivo .flusso { opacity: .9; animation: scorri 1.1s linear infinite; }
+@keyframes scorri { to { stroke-dashoffset: -14; } }
+@media (prefers-reduced-motion: reduce) { .schema .circuito.attivo .flusso { animation: none; } }
+
+.schema .pannello { fill: color-mix(in srgb, var(--freddo) 18%, var(--superficie-2)); stroke: var(--testo-2); stroke-width: 1.5; stroke-linejoin: round; }
+.schema .pannello-righe { stroke: var(--testo-3); stroke-width: 1; }
+.schema .cisterna { fill: none; stroke: var(--testo-2); stroke-width: 2; }
+.schema .cisterna-acqua { opacity: .9; }
+.schema .casa { fill: var(--superficie-2); stroke: var(--testo-2); stroke-width: 1.5; }
+.schema .serpentina { fill: none; stroke: color-mix(in srgb, var(--caldo) 60%, var(--superficie)); stroke-width: 2.2; stroke-linejoin: round; }
+
+.schema .scritta { font-size: 13px; font-weight: 600; fill: var(--testo); font-variant-numeric: tabular-nums; }
+.schema .scritta.forte { font-size: 15px; font-weight: 700; }
+.schema .scritta.piccola { font-size: 11px; font-weight: 500; fill: var(--testo-2); }
+.schema .guasto { fill: var(--critico-testo); font-weight: 600; }
+/* sul telefono lo schema si stringe: scritte piu' grandi, per restare leggibili */
+@media (max-width: 520px) {
+    .schema .scritta { font-size: 15.5px; }
+    .schema .scritta.forte { font-size: 17px; }
+    .schema .scritta.piccola { font-size: 12.5px; }
+}
+/* sopra il colore della cisterna: un alone del colore della pagina */
+#s_cisterna_media, .schema .alone { paint-order: stroke; stroke: var(--superficie); stroke-width: 4px; stroke-linejoin: round; }
+
+.schema .sonda circle { fill: var(--superficie); stroke: var(--testo); stroke-width: 2; }
+.schema .sonda.guasta circle { stroke: var(--critico); fill: var(--critico); }
+.schema .pompa circle { fill: var(--superficie); stroke: var(--testo-2); stroke-width: 2; }
+.schema .pompa-freccia { fill: var(--testo-2); }
+.schema .pompa.accesa circle { fill: var(--sole); stroke: var(--sole); }
+.schema .pompa.accesa .pompa-freccia { fill: #fff; }
+.schema .valvola path { fill: var(--superficie); stroke: var(--testo-2); stroke-width: 1.5; stroke-linejoin: round; }
+.schema .valvola.accesa path { fill: var(--sole); stroke: var(--sole); }
+.schema .tocco { fill: transparent; }
+.schema [role="button"] { cursor: pointer; }
+.schema [role="button"]:hover .tocco, .schema [role="button"].scelto .tocco { fill: color-mix(in srgb, var(--testo) 6%, transparent); }
+.schema [role="button"]:focus { outline: none; }
+.schema [role="button"]:focus-visible .tocco { stroke: var(--auto); stroke-width: 2; }
+.schema .tocco { rx: 8px; }
+
+/* ---------- gruppi di sonde ---------- */
+.gruppo + .gruppo { margin-top: 14px; }
+.gruppo h3 { margin-bottom: 2px; color: var(--testo-2); font-size: .78rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.circuiti .riga .sigla { font-weight: 500; color: var(--testo-3); font-size: .76rem; margin-left: 6px; }
+.circuiti li.guasta .valore { color: var(--critico-testo); }
+.circuiti li.spento .valore { color: var(--testo-3); }
+.circuiti .barra > i.b-caldo { background: var(--caldo); }
+.circuiti .barra > i.b-sole { background: var(--sole); }
+
+/* ---------- grafico ---------- */
+.g-legenda { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .76rem; color: var(--testo-2); }
+.g-legenda li { display: flex; align-items: center; gap: 6px; }
+.g-legenda i { width: 14px; height: 3px; border-radius: 2px; }
+.g-legenda b { color: var(--testo); font-weight: 600; font-variant-numeric: tabular-nums; }
+#g_periodi { flex-wrap: wrap; }
+/* nomi e valori piu' lunghi che in /circuiti */
+#gruppi .circuiti .riga { grid-template-columns: minmax(0, 15em) minmax(0, 1fr) 8em; }
+@media (max-width: 520px) { #gruppi .circuiti .riga { grid-template-columns: minmax(0, 1fr) auto; } }

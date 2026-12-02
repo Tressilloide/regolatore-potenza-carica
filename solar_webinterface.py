@@ -163,6 +163,9 @@ FILE_PREVISIONI = os.path.join(DIR_BASE, 'previsioni.jsonl')
 # Scritto da emporia.py, un servizio a parte: qui lo si legge soltanto
 FILE_EMPORIA = os.path.join(DIR_BASE, 'emporia.json')
 DIR_EMPORIA_STORIA = os.path.join(DIR_BASE, 'emporia_storia')   # storico al minuto, lo scrive emporia.py
+# Scritti da riscaldamento.py (la cisterna solare in garage), anche lui a parte
+FILE_RISCALDAMENTO = os.path.join(DIR_BASE, 'riscaldamento.json')
+DIR_RISCALDAMENTO_STORIA = os.path.join(DIR_BASE, 'riscaldamento_storia')
 
 # Stato condiviso per la Web UI e Telegram
 SYSTEM_STATE = {
@@ -1485,18 +1488,20 @@ def api_emporia():
 # Grafici di /circuiti: (durata, passo dei punti). 'oggi' va da mezzanotte.
 PERIODI_EMPORIA = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300)}
 RITARDO_EMPORIA_S = 120     # l'ultimo minuto completo nel cloud e' di due minuti fa
-_storia_emporia = {}        # percorso -> ((mtime, dimensione), {minuto: {canale: W}})
+_storie = {}                # percorso -> ((mtime, dimensione), {minuto: {canale: valore}})
 
-def leggi_storia_emporia(giorno):
-    """I minuti di un giorno, dal file che scrive emporia.py (una riga JSON al
-    minuto). Si rilegge solo se il file e' cambiato; una riga rovinata si salta."""
-    percorso = os.path.join(DIR_EMPORIA_STORIA, giorno + '.jsonl')
+def leggi_storia_giorno(cartella, giorno, campo):
+    """I minuti di un giorno da uno storico a file (una riga JSON al minuto,
+    {"t": minuto, campo: {canale: valore}}), come li scrivono emporia.py e
+    riscaldamento.py. Si rilegge solo se il file e' cambiato; una riga
+    rovinata si salta."""
+    percorso = os.path.join(cartella, giorno + '.jsonl')
     try:
         st = os.stat(percorso)
     except OSError:
         return {}
     firma = (st.st_mtime_ns, st.st_size)
-    in_memoria = _storia_emporia.get(percorso)
+    in_memoria = _storie.get(percorso)
     if in_memoria and in_memoria[0] == firma:
         return in_memoria[1]
     minuti = {}
@@ -1505,16 +1510,19 @@ def leggi_storia_emporia(giorno):
             for riga in f:
                 try:
                     d = json.loads(riga)
-                    if isinstance(d.get('w'), dict):
-                        minuti[int(d['t'])] = d['w']
+                    if isinstance(d.get(campo), dict):
+                        minuti[int(d['t'])] = d[campo]
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
     except OSError:
         return {}
-    if len(_storia_emporia) >= 3:       # bastano oggi e ieri
-        _storia_emporia.clear()
-    _storia_emporia[percorso] = (firma, minuti)
+    if len(_storie) >= 12:      # 2 giorni di Emporia e 8 di riscaldamento
+        _storie.clear()
+    _storie[percorso] = (firma, minuti)
     return minuti
+
+def leggi_storia_emporia(giorno):
+    return leggi_storia_giorno(DIR_EMPORIA_STORIA, giorno, 'w')
 
 def mezzanotte_locale(t, giorni=0):
     lt = time.localtime(t)
@@ -1592,6 +1600,130 @@ def api_emporia_storia():
     if periodo not in PERIODI_EMPORIA or not canale_valido:
         return jsonify(success=False, error='canale o periodo non validi'), 400
     risposta = storia_emporia(canale, periodo, leggi_json(FILE_EMPORIA, {}))
+    risposta.update(success=True, adesso=time.time())
+    return jsonify(risposta)
+
+# --- Riscaldamento solare: la cisterna in garage --------------------------------
+# I dati li legge dalla centralina RESOL riscaldamento.py, un servizio a parte:
+# qui si leggono soltanto i suoi file, come per Emporia.
+
+@app.route('/riscaldamento')
+def pagina_riscaldamento():
+    return servi_pagina('riscaldamento.html')
+
+@app.route('/api/riscaldamento')
+def api_riscaldamento():
+    """Le sonde della cisterna solare come le ha scritte riscaldamento.py. Il
+    regolatore non le usa: se la centralina tace, la ricarica non ne sa niente."""
+    dati = leggi_json(FILE_RISCALDAMENTO, {})
+    dati.update(success=True, attivo=bool(dati), adesso=time.time())
+    return jsonify(dati)
+
+# Grafici di /riscaldamento: (durata, passo dei punti). 'oggi' va da mezzanotte,
+# '7g' dalla mezzanotte di 6 giorni fa.
+PERIODI_RISCALDAMENTO = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300), '7g': (7 * 86400, 1800)}
+BUCO_RISCALDAMENTO_S = 300  # lo storico recuperato dal DL2 ha un punto ogni 5 minuti: e' continuo
+CIFRE_RISCALDAMENTO = {'temperatura': 1, 'pressione': 2, 'energia': 3}
+SONDA_CALORE = {'chiave': 'calore', 'nome': 'Calore dai pannelli oggi', 'sigla': 'WMZ',
+                'gruppo': 'solare', 'tipo': 'energia', 'unita': 'kWh'}
+TIPO_DA_SIGLA = {'t': ('temperatura', '°C'), 'f': ('portata', 'l/h'), 'p': ('pressione', 'bar'), 'r': ('rele', '%')}
+
+def sensore_riscaldamento_valido(sensore):
+    return sensore in ('cisterna', 'calore') or (
+        len(sensore) <= 3 and sensore[:1] in TIPO_DA_SIGLA and sensore[1:].isdigit())
+
+def statistiche_riscaldamento(campioni, tipo, fine):
+    """adesso, media, minimo e massimo (con l'ora) dei campioni [(t, valore)];
+    per pompe e valvole anche la parte del tempo in cui erano accese."""
+    stat = {'adesso': None, 'media': None, 'minimo': None, 'minimo_t': None,
+            'massimo': None, 'massimo_t': None, 'acceso': None}
+    if not campioni:
+        return stat
+    cifre = CIFRE_RISCALDAMENTO.get(tipo, 0)
+    valori = [v for _, v in campioni]
+    if campioni[-1][0] >= fine - 600:
+        stat['adesso'] = campioni[-1][1]
+    stat['media'] = round(sum(valori) / len(valori), cifre)
+    stat['minimo_t'], stat['minimo'] = min(campioni, key=lambda x: x[1])
+    stat['massimo_t'], stat['massimo'] = max(campioni, key=lambda x: x[1])
+    if tipo == 'rele':
+        stat['acceso'] = round(sum(1 for v in valori if v > 0) / len(valori), 3)
+    return stat
+
+def storia_riscaldamento(sensore, periodo, dati=None, adesso=None):
+    """Una sonda (o tutta la cisterna, o il calore di oggi) in un periodo,
+    pronta per il grafico: per ogni serie i punti [t, valore], con un None
+    dove mancano piu' di 5 minuti di dati (i punti al minuto sono quelli
+    scritti; per oggi e 7 giorni medie di 5 e 30 minuti)."""
+    adesso = time.time() if adesso is None else adesso
+    sonde = [s for s in (dati or {}).get('sensori') or [] if isinstance(s, dict) and s.get('chiave')]
+    sonde.append(SONDA_CALORE)
+    if sensore == 'cisterna':
+        scelte = [s for s in sonde if s.get('gruppo') == 'cisterna' and s.get('stato') != 'assente']
+        nome, tipo, unita = 'La cisterna, dall’alto in basso', 'temperatura', '°C'
+    else:
+        scelte = [s for s in sonde if s['chiave'] == sensore]
+        if not scelte:          # il servizio non ha ancora scritto niente: si va per sigla
+            t, u = TIPO_DA_SIGLA.get(sensore[:1], ('temperatura', '°C'))
+            scelte = [{'chiave': sensore, 'nome': sensore.upper(), 'sigla': sensore.upper(), 'tipo': t, 'unita': u}]
+        nome, tipo, unita = scelte[0].get('nome'), scelte[0].get('tipo'), scelte[0].get('unita')
+    durata, passo = PERIODI_RISCALDAMENTO[periodo]
+    giorni = 8 if periodo == '7g' else 2
+    minuti = {}
+    for g in range(giorni - 1, -1, -1):
+        giorno = time.strftime('%Y-%m-%d', time.localtime(mezzanotte_locale(adesso, -g)))
+        minuti.update(leggi_storia_giorno(DIR_RISCALDAMENTO_STORIA, giorno, 'v'))
+    chiavi = [s['chiave'] for s in scelte]
+    numero = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    ora_min = int(adesso // 60 * 60)
+    scritti = [t for t, v in minuti.items() if t <= ora_min and any(numero(v.get(k)) for k in chiavi)]
+    fine = max(scritti) if scritti and max(scritti) > ora_min - 600 else ora_min
+    if periodo == 'oggi':
+        inizio, asse = int(mezzanotte_locale(adesso)), int(mezzanotte_locale(adesso, 1))
+    elif periodo == '7g':
+        inizio, asse = int(mezzanotte_locale(adesso, -6)), int(mezzanotte_locale(adesso, 1))
+    else:
+        inizio, asse = fine - durata + 60, fine
+    cifre = CIFRE_RISCALDAMENTO.get(tipo, 0)
+    serie, coperti = [], set()
+    for s in scelte:
+        k = s['chiave']
+        campioni = sorted((t, v[k]) for t, v in minuti.items() if inizio <= t <= fine and numero(v.get(k)))
+        coperti.update(t for t, _ in campioni)
+        if passo == 60:
+            grezzi, salto = campioni, BUCO_RISCALDAMENTO_S
+        else:
+            gruppi = {}
+            for t, v in campioni:
+                gruppi.setdefault(inizio + (t - inizio) // passo * passo, []).append(v)
+            grezzi = [(t, round(sum(vs) / len(vs), cifre)) for t, vs in sorted(gruppi.items())]
+            salto = max(passo, BUCO_RISCALDAMENTO_S)
+        punti = []
+        for t, v in grezzi:
+            if punti and t - punti[-1][0] > salto:
+                punti.append([punti[-1][0] + 1, None])      # un buco: la linea si interrompe
+            punti.append([t, v])
+        serie.append({'chiave': k, 'nome': s.get('nome'), 'sigla': s.get('sigla'), 'punti': punti,
+                      'statistiche': statistiche_riscaldamento(campioni, s.get('tipo'), fine)})
+    if sensore == 'cisterna':
+        serie = [x for x in serie if x['punti']]         # una sonda guasta da tempo non c'e'
+    # minuti senza dati: i tratti fra due campioni (o dagli estremi) oltre i 5 minuti
+    tempi = [inizio - 60] + sorted(coperti) + [min(fine, ora_min) + 60]
+    mancano = sum(max(0, b - a - BUCO_RISCALDAMENTO_S) for a, b in zip(tempi, tempi[1:])) // 60
+    return {'sensore': sensore, 'nome': nome, 'tipo': tipo, 'unita': unita, 'periodo': periodo,
+            'passo': passo, 'inizio': inizio, 'fine': asse, 'ultimo': fine, 'serie': serie,
+            'mancano_min': int(mancano)}
+
+@app.route('/api/riscaldamento/storia')
+def api_riscaldamento_storia():
+    """Il grafico di una sonda della cisterna solare (o di tutta la cisterna)
+    nell'ultima ora, nelle ultime 6 ore, da mezzanotte o negli ultimi 7
+    giorni. Legge lo storico che scrive riscaldamento.py."""
+    sensore = request.args.get('sensore', '')
+    periodo = request.args.get('periodo', '1h')
+    if periodo not in PERIODI_RISCALDAMENTO or not sensore_riscaldamento_valido(sensore):
+        return jsonify(success=False, error='sensore o periodo non validi'), 400
+    risposta = storia_riscaldamento(sensore, periodo, leggi_json(FILE_RISCALDAMENTO, {}))
     risposta.update(success=True, adesso=time.time())
     return jsonify(risposta)
 

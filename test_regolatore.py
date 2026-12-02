@@ -23,6 +23,7 @@ from protezione_contatore import prelevabile_effettivo, ProtezioneContatore
 from regolatore_classico import RegolatoreClassico
 import statistiche
 import emporia
+import riscaldamento
 
 
 class Orologio:
@@ -877,6 +878,116 @@ class TestEmporia(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+def live_resol(valori, ts=1796204928.0, ts_regolatore=None):
+    """Un JSON in diretta del DL2 come quello vero, coi soli campi che si usano."""
+    r = riscaldamento
+    reg = [(c, 'Campo ' + c) for _, p, c, *_ in r.SENSORI if p == r.REGOLATORE]
+    reg += [('092_4_0', 'System date'), ('096_4_0', 'Error mask')]
+    wmz = [(c, 'Calore ' + c) for _, _, c in r.CALORE]
+    headers = [
+        {'id': r.REGOLATORE, 'destination_name': 'DFA', 'source_name': 'DeltaSol MX [Regler]',
+         'fields': [{'id': c, 'name': n} for c, n in reg]},
+        {'id': r.CONTACALORIE, 'destination_name': 'DFA', 'source_name': 'DeltaSol MX [WMZ #1]',
+         'fields': [{'id': c, 'name': n} for c, n in wmz]},
+        {'id': '00_0015_7E11_0100', 'destination_name': 'Standard-Infos', 'source_name': 'DeltaSol MX [Regler]', 'fields': []},
+    ]
+    def pacchetto(i, campi, t):
+        return {'header_index': i, 'timestamp': t, 'field_values': [
+            {'field_index': j, 'raw_value': valori[c], 'value': str(valori[c])} for j, (c, _) in enumerate(campi) if c in valori]}
+    return {'headers': headers, 'headersets': [{'timestamp': ts, 'packets': [
+        pacchetto(0, reg, ts_regolatore or ts), pacchetto(1, wmz, ts),
+        {'header_index': 2, 'field_values': []}, {'header_index': 9, 'field_values': []}]}]}
+
+
+class TestRiscaldamento(unittest.TestCase):
+    TS = 1796204928.0
+
+    def valori(self):
+        import datetime
+        orologio = datetime.datetime.fromtimestamp(self.TS) + datetime.timedelta(seconds=952)
+        return {'000_2_0': 65.4, '014_2_0': -888.8, '010_2_0': 888.8, '012_2_0': 999.9, '068_2_0': 0.92,
+                '076_1_0': 90.0, '060_4_0': 710.0, '036_2_0': 51.24,
+                '092_4_0': (orologio - datetime.datetime(2001, 1, 1)).total_seconds(), '096_4_0': 0.0,
+                '008_4_0': 15006.0, '012_4_0': 86189.0, '000_4_0': 200905525.0}
+
+    def test_lettura_in_diretta(self):
+        valori, tempi, nomi, istante = riscaldamento.leggi_live(live_resol(self.valori(), self.TS))
+        d = riscaldamento.componi(valori, tempi, istante, adesso=self.TS + 5)
+        s = {x['chiave']: x for x in d['sensori']}
+        self.assertEqual([x['chiave'] for x in d['sensori']][:5], ['t1', 't19', 'f19', 'r1', 'r2'])
+        self.assertEqual((s['t1']['valore'], s['t1']['stato'], s['t1']['unita']), (65.4, 'ok', '°C'))
+        self.assertEqual(s['t19']['valore'], 51.2)
+        self.assertEqual((s['t8']['valore'], s['t8']['stato']), (None, 'cortocircuito'))   # -888.8
+        self.assertEqual((s['t6']['valore'], s['t6']['stato']), (None, 'interrotta'))      # 888.8
+        self.assertEqual((s['t7']['valore'], s['t7']['stato']), (None, 'assente'))         # 999.9
+        self.assertEqual((s['t2']['valore'], s['t2']['stato']), (None, 'assente'))         # campo mancante
+        self.assertEqual((s['p17']['valore'], s['r1']['valore'], s['f19']['valore']), (0.92, 90, 710))
+        self.assertEqual(d['calore'], {'oggi_kwh': 15.006, 'settimana_kwh': 86.189, 'totale_kwh': 200905.525})
+        self.assertEqual((d['misura'], d['scarto_orologio_s'], d['errori_centralina']), (self.TS, 952, 0))
+        self.assertIsNone(d['avviso'])
+        self.assertEqual(nomi[(riscaldamento.REGOLATORE, '000_2_0')], ('DFA <= DeltaSol MX [Regler]', 'Campo 000_2_0'))
+        # per lo storico solo i numeri, piu' il calore di oggi
+        self.assertEqual(riscaldamento.per_storia(d), {'t1': 65.4, 't19': 51.2, 'f19': 710, 'r1': 90,
+                                                       'p17': 0.92, 'calore': 15.006})
+        # Home Assistant: niente ingressi non usati, la sonda guasta si' (sara' "sconosciuta")
+        cmps = riscaldamento.discovery(d)['cmps']
+        self.assertNotIn('t7', cmps)
+        self.assertIn('t8', cmps)
+        self.assertEqual((cmps['calore_oggi']['state_class'], cmps['t1']['device_class']), ('total_increasing', 'temperature'))
+        self.assertEqual(len({c['unique_id'] for c in cmps.values()}), len(cmps))
+        self.assertIsNone(riscaldamento.stato_mqtt(d)['t8'])
+        # la centralina non manda niente al DL2 da 10 minuti: lo si dice
+        valori, tempi, _, istante = riscaldamento.leggi_live(live_resol(self.valori(), self.TS, self.TS - 600))
+        d = riscaldamento.componi(valori, tempi, istante)
+        self.assertEqual(d['misura'], self.TS - 600)
+        self.assertIn('non manda dati', d['avviso'])
+        self.assertEqual(riscaldamento.interpreta('pressione', 99.99), (None, 'assente'))
+        self.assertEqual(riscaldamento.interpreta('temperatura', None), (None, 'assente'))
+
+    def test_storico_dal_csv_e_su_file(self):
+        _, _, nomi, _ = riscaldamento.leggi_live(live_resol(self.valori()))
+        csv = ('\n'.join([
+            ';DFA <= DeltaSol MX [Regler];;DFA <= DeltaSol MX [WMZ #1];EM #1 <= DeltaSol MX [Regler]',
+            'Date / Time;Campo 000_2_0;Campo 014_2_0;Calore 008_4_0;Campo 000_2_0',
+            '2026-12-01 10:00:00;60.5;-888.8;1500;1.0',
+            '2026-12-01 10:05:00;61.0;-888.8;1700;1.0',
+            'riga rovinata;x',
+        ]) + '\n')
+        t = int(time.mktime((2026, 12, 1, 10, 0, 0, 0, 0, -1)))
+        punti = riscaldamento.leggi_csv(csv, nomi)
+        self.assertEqual(punti, {t: {'t1': 60.5, 'calore': 1.5}, t + 300: {'t1': 61.0, 'calore': 1.7}})
+        self.assertEqual(riscaldamento.leggi_csv('', nomi), {})
+
+        with tempfile.TemporaryDirectory() as cartella:
+            file_di = lambda giorno: os.path.join(cartella, giorno + '.jsonl')
+            adesso = time.mktime((2026, 12, 2, 12, 0, 10, 0, 0, -1))
+            for giorno in ('2026-11-20', '2026-11-25'):
+                with open(file_di(giorno), 'w') as f:
+                    f.write('{"t": 1, "v": {}}\n')
+            s = riscaldamento.Storia(cartella, adesso=adesso)
+            self.assertFalse(os.path.exists(file_di('2026-11-20')))     # tiene 8 giorni
+            self.assertTrue(os.path.exists(file_di('2026-11-25')))
+            giorni = s.giorni_con_buchi(adesso)
+            self.assertEqual(giorni[0], '2026-12-02')
+            self.assertEqual(len(giorni), 8)
+            # un punto ogni 5 minuti (come il DL2) basta; due tratti mancanti si tollerano
+            mezzanotte = int(time.mktime((2026, 12, 2, 0, 0, 0, 0, 0, -1)))
+            oggi = {t: {'t1': 20.0} for t in range(mezzanotte, int(adesso) - 300, 300) if t not in (mezzanotte + 600, mezzanotte + 900)}
+            s.aggiungi(oggi)
+            self.assertNotIn('2026-12-02', s.giorni_con_buchi(adesso))
+
+            class FintoDL2:
+                def storico(self, giorno_t):
+                    self.giorno = time.strftime('%Y-%m-%d', time.localtime(giorno_t))
+                    return csv
+            dl2 = FintoDL2()
+            self.assertEqual(riscaldamento.recupera_giorno(dl2, s, nomi, '2026-12-01'), 2)
+            self.assertEqual(dl2.giorno, '2026-12-01')
+            self.assertEqual(riscaldamento.recupera_giorno(dl2, s, nomi, '2026-12-01'), 0)   # gia' scritti
+            with open(file_di('2026-12-01')) as f:
+                self.assertEqual(json.loads(f.readline()), {'t': t, 'v': {'t1': 60.5, 'calore': 1.5}})
+
+
 try:
     import solar_webinterface as sw
 except ImportError as e:      # Flask, telegram... non installati
@@ -1428,6 +1539,66 @@ class TestServizio(unittest.TestCase):
             self.assertTrue(all(w is None for _, w in d['punti']))
         pagina = client.get('/circuiti').get_data(as_text=True)
         for pezzo in ('id="dialogo"', 'data-canale="generale"', 'chart.umd.min.js'):
+            self.assertIn(pezzo, pagina)
+
+    def test_grafico_del_riscaldamento(self):
+        cartella = os.path.join(self.cartella.name, 'riscaldamento_storia')
+        os.makedirs(cartella)
+        adesso = time.mktime((2026, 12, 2, 12, 0, 30, 0, 0, -1))
+        ultimo = int(adesso // 60 * 60)                  # le 12:00, appena scritto
+        righe = []
+        for i in range(121):                             # dalle 10:00 alle 12:00, senza 11:21-11:29
+            t = ultimo - 60 * i
+            if not ultimo - 39 * 60 <= t <= ultimo - 31 * 60:
+                righe.append(json.dumps({'t': t, 'v': {'t6': 70 + i / 100, 't4': 50.0, 'r1': 100 if i % 4 == 0 else 0}}))
+        with open(os.path.join(cartella, '2026-12-02.jsonl'), 'w') as f:
+            f.write('\n'.join(righe) + '\nnon json\n')
+        ieri = int(time.mktime((2026, 12, 1, 12, 0, 0, 0, 0, -1)))
+        with open(os.path.join(cartella, '2026-12-01.jsonl'), 'w') as f:  # dal DL2: ogni 5 minuti
+            f.write('\n'.join(json.dumps({'t': ieri + 300 * i, 'v': {'t6': 60.0}}) for i in range(12)) + '\n')
+        sonda = lambda k, g, tipo='temperatura', stato='ok': {'chiave': k, 'nome': 'Sonda ' + k, 'sigla': k.upper(), 'gruppo': g,
+                                                              'tipo': tipo, 'unita': '°C', 'stato': stato}
+        dati = {'sensori': [sonda('t6', 'cisterna'), sonda('t8', 'cisterna', stato='cortocircuito'), sonda('t4', 'cisterna'),
+                            sonda('t7', 'cisterna', stato='assente'), sonda('r1', 'solare', 'rele')]}
+        client = sw.app.test_client()
+        with mock.patch.object(sw, 'DIR_RISCALDAMENTO_STORIA', cartella):
+            d = sw.storia_riscaldamento('t6', '1h', dati, adesso)
+            self.assertEqual((d['nome'], d['tipo'], d['passo'], d['inizio'], d['fine']),
+                             ('Sonda t6', 'temperatura', 60, ultimo - 3540, ultimo))
+            punti = d['serie'][0]['punti']
+            self.assertEqual(punti[-1], [ultimo, 70.0])
+            vuoti = [p for p in punti if p[1] is None]
+            self.assertEqual(vuoti, [[ultimo - 40 * 60 + 1, None]])     # la linea si interrompe nel buco
+            self.assertEqual(len(punti), 60 - 9 + 1)
+            s = d['serie'][0]['statistiche']
+            self.assertEqual((s['adesso'], s['minimo'], s['minimo_t'], s['massimo']), (70.0, 70.0, ultimo, 70.59))
+            self.assertEqual(d['mancano_min'], 5)
+            r = sw.storia_riscaldamento('r1', '1h', dati, adesso)['serie'][0]['statistiche']
+            self.assertEqual(r['acceso'], round(sum(1 for i in range(60) if i % 4 == 0 and not 31 <= i <= 39) / 51, 3))
+            # la cisterna: tutte le sonde che hanno dati, dall'alto in basso
+            c = sw.storia_riscaldamento('cisterna', '6h', dati, adesso)
+            self.assertEqual([x['chiave'] for x in c['serie']], ['t6', 't4'])
+            self.assertEqual((c['tipo'], c['unita']), ('temperatura', '°C'))
+            # oggi a medie di 5 minuti, 7 giorni a medie di mezz'ora dalla mezzanotte di 6 giorni fa
+            o = sw.storia_riscaldamento('t6', 'oggi', dati, adesso)
+            self.assertEqual((o['passo'], o['inizio']), (300, int(time.mktime((2026, 12, 2, 0, 0, 0, 0, 0, -1)))))
+            self.assertEqual(o['serie'][0]['punti'][-1], [ultimo, 70.0])
+            self.assertEqual(o['serie'][0]['punti'][-2], [ultimo - 300, round(sum(70 + i / 100 for i in range(1, 6)) / 5, 1)])
+            sette = sw.storia_riscaldamento('t6', '7g', dati, adesso)
+            self.assertEqual((sette['passo'], sette['inizio']), (1800, int(time.mktime((2026, 11, 26, 0, 0, 0, 0, 0, -1)))))
+            self.assertEqual(sette['serie'][0]['punti'][:2], [[ieri, 60.0], [ieri + 1800, 60.0]])
+            self.assertIn([ieri + 1801, None], sette['serie'][0]['punti'])      # da ieri alle 13 a oggi: buco
+            # una sonda che riscaldamento.py non ha ancora descritto: si va per sigla
+            self.assertEqual(sw.storia_riscaldamento('p17', '1h', {}, adesso)['tipo'], 'pressione')
+            for indirizzo in ('sensore=../x&periodo=1h', 'sensore=t6&periodo=2h', 'sensore=x1&periodo=1h',
+                              'sensore=t1234&periodo=1h', 'periodo=1h'):
+                self.assertEqual(client.get('/api/riscaldamento/storia?' + indirizzo).status_code, 400, indirizzo)
+            self.assertTrue(client.get('/api/riscaldamento/storia?sensore=cisterna&periodo=7g').get_json()['success'])
+        with mock.patch.object(sw, 'FILE_RISCALDAMENTO', os.path.join(self.cartella.name, 'non_esiste.json')):
+            r = client.get('/api/riscaldamento').get_json()
+            self.assertEqual((r['success'], r['attivo']), (True, False))
+        pagina = client.get('/riscaldamento').get_data(as_text=True)
+        for pezzo in ('id="schema"', 'id="dialogo"', 'data-sensore="cisterna"', 'riscaldamento.js'):
             self.assertIn(pezzo, pagina)
 
 

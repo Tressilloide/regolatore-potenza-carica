@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f6f6f3" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0d0d0d" media="(prefers-color-scheme: dark)">
+    <meta name="versione" content="__V__">
+    <title>Riscaldamento · Casa solare</title>
+    <link rel="icon" href="/static/icona.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/static/icona.svg">
+    <link rel="stylesheet" href="/static/app.css?v=__V__">
+    <link rel="stylesheet" href="/static/circuiti.css?v=__V__">
+    <link rel="stylesheet" href="/static/riscaldamento.css?v=__V__">
+</head>
+<body>
+<div class="pagina pagina-stretta">
+
+    <header class="testata">
+        <div class="marchio">
+            <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+                <circle cx="16" cy="16" r="6.5" fill="currentColor"/>
+                <g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                    <path d="M16 2.5v4M16 25.5v4M2.5 16h4M25.5 16h4M6.5 6.5l2.8 2.8M22.7 22.7l2.8 2.8M6.5 25.5l2.8-2.8M22.7 9.3l2.8-2.8"/>
+                </g>
+            </svg>
+            <div>
+                <h1>Riscaldamento solare</h1>
+                <p class="sottotitolo">La cisterna in garage e la centralina RESOL</p>
+            </div>
+        </div>
+        <div class="stati">
+            <a class="stato collegamento" href="/">← Pannello</a>
+        </div>
+        <button type="button" class="b-icona" id="btn_tema" aria-label="Cambia tema" title="Tema: automatico">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/></svg>
+        </button>
+    </header>
+
+    <div id="avvisi" role="status"></div>
+
+    <main class="sezioni-circuiti">
+        <section class="scheda" aria-labelledby="t_adesso">
+            <div class="scheda-testa"><h2 id="t_adesso">Adesso</h2><span class="nota" id="eta"></span></div>
+            <div class="riquadri riquadri-4">
+                <button type="button" class="riquadro apri" data-sensore="cisterna"><b id="v_cisterna">--</b><span id="v_cisterna_sotto">cisterna, in media</span></button>
+                <button type="button" class="riquadro apri" data-sensore="t1"><b id="v_pannelli">--</b><span id="v_pannelli_sotto">pannelli solari</span></button>
+                <button type="button" class="riquadro apri" data-sensore="calore"><b id="v_calore">--</b><span>kWh dal sole oggi</span></button>
+                <button type="button" class="riquadro apri" data-sensore="t3"><b id="v_casa">--</b><span id="v_casa_sotto">mandata alla casa</span></button>
+            </div>
+
+            <!-- Lo schema dell'impianto: le posizioni delle sonde sono quelle dello
+                 schema su VBus.net. Ogni sonda e' un bottone che apre il grafico. -->
+            <div class="schema-scorri">
+            <svg class="schema" id="schema" viewBox="0 0 560 410" role="group" aria-label="Schema dell'impianto con le misure di adesso">
+                <defs>
+                    <linearGradient id="g_acqua" x1="0" y1="0" x2="0" y2="1"></linearGradient>
+                    <clipPath id="c_cisterna"><rect x="200" y="110" width="90" height="270" rx="16"/></clipPath>
+                </defs>
+
+                <!-- circuito solare: caldo dai pannelli alla cisterna -->
+                <g class="circuito" id="c_solare">
+                    <path class="tubo caldo" d="M125 92H176V147H200M176 147V352H200"/>
+                    <path class="tubo freddo" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+                    <path class="flusso caldo" d="M125 92H176V147H200M176 147V352H200"/>
+                    <path class="flusso freddo" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+                </g>
+                <!-- circuito della casa: dall'alto della cisterna alla casa e ritorno in fondo -->
+                <g class="circuito" id="c_casa">
+                    <path class="tubo caldo" d="M245 110V60H460"/>
+                    <path class="tubo freddo tratteggio" d="M460 112H372V392H245V380M372 68V112"/>
+                    <path class="flusso caldo" d="M245 110V60H460"/>
+                    <path class="flusso freddo" d="M460 112H372V392H245V380"/>
+                </g>
+
+                <!-- pannelli solari -->
+                <polygon class="pannello" points="24,170 118,86 132,98 38,182"/>
+                <path class="pannello-righe" d="M47 149l14 12M70 128l14 12M94 107l14 12"/>
+
+                <!-- cisterna: il colore segue la temperatura delle sonde -->
+                <rect class="cisterna-acqua" x="200" y="110" width="90" height="270" rx="16" fill="url(#g_acqua)"/>
+                <rect class="cisterna" x="200" y="110" width="90" height="270" rx="16"/>
+                <text class="scritta forte" x="245" y="248" text-anchor="middle" id="s_cisterna_media">--</text>
+                <text class="scritta piccola alone" x="245" y="266" text-anchor="middle">media</text>
+
+                <!-- casa: riscaldamento a pavimento -->
+                <rect class="casa" x="460" y="30" width="90" height="90" rx="10"/>
+                <path class="serpentina" d="M472 104V46h12v58h12V46h12v58h12V46h12v58h6"/>
+                <text class="scritta piccola" x="505" y="138" text-anchor="middle">Casa</text>
+
+                <!-- valvole -->
+                <g class="valvola" data-sensore="r2" id="s_r2" role="button" tabindex="0" aria-label="Valvola a tre vie R2">
+                    <path d="M142 288h16l-8 12zM142 312h16l-8-12zM138 292v16l12-8z"/>
+                    <rect class="tocco" x="104" y="262" width="60" height="54"/>
+                    <text class="scritta piccola" x="136" y="274" text-anchor="end">R2</text>
+                    <text class="scritta" x="136" y="290" text-anchor="end" id="s_r2_v">--</text>
+                </g>
+                <g class="valvola fissa" aria-hidden="true">
+                    <path d="M360 52v16l12-8zM384 52v16l-12-8zM364 72h16l-8-12z"/>
+                </g>
+
+                <!-- pompe -->
+                <g class="pompa" data-sensore="r1" id="s_r1" role="button" tabindex="0" aria-label="Pompa solare R1">
+                    <circle cx="50" cy="300" r="10"/>
+                    <path d="M44 300l9-6v12z" class="pompa-freccia"/>
+                    <rect class="tocco" x="22" y="288" width="58" height="56"/>
+                    <text class="scritta piccola" x="50" y="326" text-anchor="middle">R1 pompa</text>
+                    <text class="scritta" x="50" y="341" text-anchor="middle" id="s_r1_v">--</text>
+                </g>
+                <g class="pompa" data-sensore="r3" id="s_r3" role="button" tabindex="0" aria-label="Pompa del riscaldamento R3">
+                    <circle cx="436" cy="60" r="10"/>
+                    <path d="M442 60l-9-6v12z" class="pompa-freccia"/>
+                    <rect class="tocco" x="418" y="44" width="36" height="52"/>
+                    <text class="scritta piccola" x="436" y="86" text-anchor="middle">R3</text>
+                    <text class="scritta" x="436" y="100" text-anchor="middle" id="s_r3_v">--</text>
+                </g>
+
+                <!-- sonde: un pallino sul tubo o sulla cisterna e il valore -->
+                <g class="sonda" data-sensore="t1" role="button" tabindex="0">
+                    <circle cx="125" cy="92" r="4.5"/>
+                    <rect class="tocco" x="20" y="46" width="120" height="52"/>
+                    <text class="scritta piccola" x="24" y="60">T1 pannelli</text>
+                    <text class="scritta forte" x="24" y="78" id="s_t1">--</text>
+                </g>
+                <g class="sonda" data-sensore="t19" role="button" tabindex="0">
+                    <circle cx="76" cy="300" r="4.5"/>
+                    <rect class="tocco" x="54" y="262" width="44" height="44"/>
+                    <text class="scritta piccola" x="76" y="274" text-anchor="middle">T19</text>
+                    <text class="scritta" x="76" y="290" text-anchor="middle" id="s_t19">--</text>
+                </g>
+                <g class="sonda" data-sensore="f19" role="button" tabindex="0">
+                    <rect class="tocco" x="20" y="350" width="100" height="44"/>
+                    <text class="scritta piccola" x="24" y="366">F19 portata</text>
+                    <text class="scritta" x="24" y="382" id="s_f19">--</text>
+                </g>
+                <g class="sonda" data-sensore="t5" role="button" tabindex="0">
+                    <circle cx="318" cy="60" r="4.5"/>
+                    <rect class="tocco" x="292" y="20" width="56" height="48"/>
+                    <text class="scritta piccola" x="318" y="32" text-anchor="middle">T5</text>
+                    <text class="scritta" x="318" y="48" text-anchor="middle" id="s_t5">--</text>
+                </g>
+                <g class="sonda" data-sensore="t3" role="button" tabindex="0">
+                    <circle cx="404" cy="60" r="4.5"/>
+                    <rect class="tocco" x="382" y="20" width="44" height="48"/>
+                    <text class="scritta piccola" x="404" y="32" text-anchor="middle">T3</text>
+                    <text class="scritta" x="404" y="48" text-anchor="middle" id="s_t3">--</text>
+                </g>
+                <g class="sonda" data-sensore="t17" role="button" tabindex="0">
+                    <circle cx="372" cy="150" r="4.5"/>
+                    <rect class="tocco" x="362" y="128" width="96" height="46"/>
+                    <text class="scritta piccola" x="382" y="142">T17 ritorno</text>
+                    <text class="scritta" x="382" y="158" id="s_t17">--</text>
+                </g>
+                <g class="sonda" data-sensore="p17" role="button" tabindex="0">
+                    <rect class="tocco" x="362" y="176" width="96" height="40"/>
+                    <text class="scritta piccola" x="382" y="190">P17 pressione</text>
+                    <text class="scritta" x="382" y="206" id="s_p17">--</text>
+                </g>
+                <g id="s_cisterna_sonde"></g>
+            </svg>
+            </div>
+            <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno. Il tratteggio si muove quando la pompa del circuito è accesa.</p>
+        </section>
+
+        <section class="scheda" aria-labelledby="t_sonde">
+            <div class="scheda-testa"><h2 id="t_sonde">Sonde, pompe e valvole</h2></div>
+            <div id="gruppi"></div>
+            <p class="nota" id="nota_centralina"></p>
+        </section>
+    </main>
+
+    <footer class="piede">Dati dalla centralina RESOL attraverso il datalogger DL2, ogni minuto · <span id="piede_ora">--</span></footer>
+</div>
+
+<!-- Grafico di una sonda: si apre toccando una riga, una sonda dello schema o un riquadro -->
+<dialog class="dialogo" id="dialogo" aria-labelledby="g_nome">
+    <div class="dialogo-corpo">
+        <div class="dialogo-testa">
+            <div class="dialogo-titolo">
+                <h2 id="g_nome" tabindex="-1" autofocus>--</h2>
+                <p class="nota" id="g_sotto"></p>
+            </div>
+            <button type="button" class="b-icona" id="g_chiudi" aria-label="Chiudi il grafico" title="Chiudi">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+            </button>
+        </div>
+        <div class="filtri" id="g_periodi" role="group" aria-label="Periodo del grafico">
+            <button type="button" data-p="1h">1 ora</button>
+            <button type="button" data-p="6h">6 ore</button>
+            <button type="button" data-p="oggi">Oggi</button>
+            <button type="button" data-p="7g">7 giorni</button>
+        </div>
+        <div class="riquadri riquadri-4 g-numeri">
+            <div class="riquadro"><b id="g_n1">--</b><span id="g_n1_cosa">adesso</span></div>
+            <div class="riquadro"><b id="g_n2">--</b><span id="g_n2_cosa">media</span></div>
+            <div class="riquadro"><b id="g_n3">--</b><span id="g_n3_cosa">minimo</span></div>
+            <div class="riquadro"><b id="g_n4">--</b><span id="g_n4_cosa">massimo</span></div>
+        </div>
+        <div class="grafico grafico-circuito" id="g_area">
+            <canvas id="g_canvas" role="img" aria-label="Andamento della sonda nel tempo"></canvas>
+            <p class="g-vuoto" id="g_vuoto" hidden>Ancora nessun dato per questo periodo.</p>
+        </div>
+        <ul class="g-legenda" id="g_legenda" hidden></ul>
+        <p class="nota" id="g_nota"></p>
+        <details class="tabella-dati">
+            <summary>Dati in tabella</summary>
+            <div class="tabella-scorri"><table id="g_tabella"></table></div>
+        </details>
+        <div class="suggerimento" id="suggerimento" hidden></div>
+    </div>
+</dialog>
+
+<script src="/static/vendor/chart.umd.min.js" defer></script>
+<script type="module" src="/static/riscaldamento.js?v=__V__"></script>
+</body>
+</html>

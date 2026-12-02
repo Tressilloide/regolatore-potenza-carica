@@ -1,0 +1,19 @@
+[Unit]
+Description=Riscaldamento solare: la centralina RESOL della cisterna (separato dal regolatore)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Ambiente Python suo (solo paho-mqtt), separato da quello del regolatore (venv/)
+ExecStart=/home/tressilloide/solar/regolatore-potenza-carica/venv-riscaldamento/bin/python3 /home/tressilloide/solar/regolatore-potenza-carica/riscaldamento.py
+WorkingDirectory=/home/tressilloide/solar/regolatore-potenza-carica/
+User=tressilloide
+Environment=TZ=Europe/Rome
+Restart=always
+RestartSec=60
+# Mai a scapito del regolatore: meno CPU e un tetto alla memoria
+Nice=10
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target
