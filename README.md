@@ -11,7 +11,10 @@ Stato al 10 novembre 2026: sul Pi gira il branch `main`, con l'algoritmo
 **classico** attivo e la modalità di carica **Sole + rete**. Dal 28 novembre
 2026 la pagina mostra in alto la ricarica in corso, ha una vista sintetica e
 una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16), con
-il grafico di ogni circuito.
+il grafico di ogni circuito. Dal 2 dicembre 2026 c'è anche la pagina del
+riscaldamento solare, la cisterna in garage con la sua centralina RESOL
+(4.17). Il piano per spostare tutto dal Pi al server è in
+[MIGRAZIONE.md](MIGRAZIONE.md).
 
 ---
 
@@ -61,6 +64,7 @@ flowchart LR
 | Colonnina EVR 3 W | 192.168.1.22 | Carica l'auto alla potenza che le diciamo. Si comanda via HTTP (`index.json`) |
 | Server di casa ("serverbello") | 192.168.1.36 | Mosquitto e Home Assistant in Docker, il demone `owl-fotovoltaico`, il servizio `solare-archivio` e l'archivio dei dati |
 | Telegram | | Comandi e notifiche (bot privato, risponde solo alla chat configurata) |
+| Datalogger RESOL DL2 | 192.168.1.30 | Legge la centralina del riscaldamento solare (la cisterna in garage). Il Pi lo interroga con un servizio a parte, solo per mostrarne i dati (4.17) |
 
 Due catene indipendenti:
 
@@ -152,6 +156,8 @@ File principali:
 | `test_regolatore.py` | Test automatici (sezione 6) |
 | `ponte_mqtt.py` | Invio dei dati al server (Home Assistant e archivio) |
 | `emporia.py`, `emporia.service` | Consumi dei circuiti di casa dal cloud Emporia: un servizio a parte, col suo ambiente Python (4.16) |
+| `riscaldamento.py`, `riscaldamento.service` | La cisterna solare dalla centralina RESOL: un servizio a parte, col suo ambiente Python (4.17) |
+| `MIGRAZIONE.md` | Il piano per spostare tutto dal Raspberry al server |
 | `simulatore_regolatore.py` | Prova gli algoritmi sul PC con i dati veri (sezione 7) |
 | `API_CENTRALINA.md` | Come funziona la colonnina, ricavato dal suo firmware |
 | `comandi.txt` | Comandi utili da lanciare sul Pi |
@@ -472,6 +478,8 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni. `/api/sessioni` ha anche `ultima_ricarica`, l'ultima ricarica intera ricavata dalle sessioni registrate |
 | `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
 | `GET /api/emporia/storia?canale=&periodo=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h` o `oggi`: punti `[inizio, W]` e statistiche, dallo storico di `emporia.py` (4.16) |
+| `GET /riscaldamento`, `GET /api/riscaldamento` | La pagina della cisterna solare e i suoi dati, letti dal file di `riscaldamento.py` (4.17) |
+| `GET /api/riscaldamento/storia?sensore=&periodo=` | Il grafico di una sonda (`t1`, `r1`, `f19`...), di tutta la `cisterna` o del `calore` di oggi, per `1h`, `6h`, `oggi` o `7g`: per ogni serie i punti `[t, valore]` e le statistiche, dallo storico di `riscaldamento.py` (4.17) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
 | `POST /api/programma` | Salva il programma settimanale: `{"programma": [{"giorni": [0..6], "ora": "HH:MM", "kwh", "attivo"}, ...]}` (0 = lunedì) |
 | `GET /api/previsione` | Sole previsto ora per ora, oggi e domani (4.15) |
@@ -494,6 +502,7 @@ modifica, quindi il browser prende subito quelli nuovi).
 |---|---|
 | `/info` | Stato del sistema, della colonnina e del limite |
 | `/energia`, `/storico [giorni]`, `/sessioni` | Energia di oggi, ultimi giorni, ultime sessioni |
+| `/riscaldamento` (anche `/cisterna`) | La cisterna solare (4.17): temperatura media, pannelli e pompa solare, calore dal sole di oggi, mandata e ritorno della casa, e la tabella delle sonde della cisterna dall'alto in basso |
 | `/emporia [oggi\|quadro]` (anche `/circuiti`) | I 16 circuiti di casa dai sensori Emporia (4.16): generale, somma dei circuiti, non misurati e la tabella con potenza adesso e kWh di oggi. Ordinati per potenza adesso, per kWh di oggi o nell'ordine del quadro |
 | `/grafici [15m\|1h\|6h\|24h\|7g]` | Grafico dell'andamento |
 | `/fase` | Rilegge subito monofase/trifase |
@@ -582,6 +591,9 @@ Cartella `/home/tressilloide/solar/regolatore-potenza-carica`:
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
 | `emporia_storia/` | Lo storico al minuto di ogni canale, oggi e ieri, un file al giorno (4.16) |
 | `venv-emporia/` | L'ambiente Python di `emporia.py` (PyEmVue), separato da quello del regolatore |
+| `riscaldamento.json` | Le ultime misure della cisterna solare, scritte da `riscaldamento.py` ogni minuto (4.17) |
+| `riscaldamento_storia/` | Lo storico al minuto delle sonde, 8 giorni, un file al giorno (4.17) |
+| `venv-riscaldamento/` | L'ambiente Python di `riscaldamento.py` (solo paho-mqtt) |
 
 ### 4.15 Previsione del sole
 
@@ -767,6 +779,120 @@ cat emporia.json                                # gli ultimi dati
 tail -n 2 emporia_storia/$(date +%F).jsonl      # gli ultimi minuti dello storico
 ```
 
+### 4.17 Riscaldamento solare (la cisterna in garage)
+
+In garage c'è una grande cisterna d'acqua scaldata dai pannelli solari
+termici sul tetto: il calore accumulato d'estate e nelle giornate di sole
+scalda la casa d'inverno. L'impianto lo comanda una centralina **RESOL
+DeltaSol MX**, collegata a un datalogger **RESOL DL2** (192.168.1.30) in rete
+di casa. Lo schema dell'impianto, con le sonde al loro posto, è su VBus.net
+("Schema impianto"). Dal 2/12/2026 i dati si vedono:
+
+- nella pagina `/riscaldamento` (icona del termometro in alto nel pannello);
+- su Telegram con `/riscaldamento` (4.11);
+- in Home Assistant, dispositivo **Riscaldamento solare**.
+
+**Da dove arrivano i dati.** Il DL2 ha un'API HTTP, con utente e password
+della sua pagina web nei parametri dell'indirizzo:
+
+- `/dlx/download/live`: le misure in diretta, in JSON. Il DL2 è lento: una
+  lettura costa ~4,5 s.
+- `/dlx/download/download?source=log&outputType=text-csv-lf&...`: lo
+  storico che il DL2 registra da sé ogni 5 minuti, un giorno per richiesta
+  (40-80 s). In JSON si tronca a 64 KB, in CSV no.
+
+**Le sonde.** La sigla è il numero sulla centralina (T6 = "Temperature
+sensor 6", R1 = "Pump speed relay 1", F19 = "Flow rate sensor 19"). Il posto
+nell'impianto è quello dello schema di VBus.net:
+
+| Gruppo | Sonde |
+|---|---|
+| Pannelli solari | T1 sui pannelli; T19 e F19 (temperatura e portata) sul ritorno ai pannelli; R1 pompa solare, a velocità variabile (la portata la segue); R2 valvola a tre vie sul ritorno, accesa o spenta |
+| Cisterna, dall'alto | T6, T2, T10, T9, T8, T7, T4 |
+| Casa | T5 acqua calda presa in cima alla cisterna; T3 dopo la valvola miscelatrice, verso la casa; R3 pompa del riscaldamento; T17 e P17 (temperatura e pressione) sul ritorno dalla casa |
+| Altro | R8, acceso insieme alla pompa solare ma non disegnato nello schema |
+| Contacalorie | il calore portato dai pannelli nella cisterna: oggi, settimana, totale |
+
+Da sapere:
+
+- Sulla foto dello schema con le sigle scritte a mano, T6/T10, T8/T9 e la
+  pompa solare (scritta PSR 2) sono al contrario rispetto a VBus.net. La
+  pagina segue VBus.net, che è anche coerente coi dati: R1 cambia velocità
+  insieme alla portata, R2 resta a 100 %, e T6 è sempre un po' più calda di
+  T10. Le sigle si cambiano in un punto solo, `SENSORI` in `riscaldamento.py`.
+- **Valori speciali** della centralina, mostrati come guasti e mai come
+  numeri: 888,8 sonda o cavo interrotti, −888,8 cortocircuito, 999,9 ingresso
+  non usato, 99,99 bar sensore di pressione assente. **T8 è in cortocircuito**
+  (almeno dal 1/12/2026); l'irraggiamento (S16) dà sempre 1350 W/m², quindi
+  non c'è.
+- **L'orologio della centralina è avanti di ~16 minuti.** Le ore nella pagina
+  e nello storico sono quelle del DL2, giuste. Il "calore di oggi" della
+  centralina riparte alle 23:44, ma di notte i pannelli non danno niente,
+  quindi il totale del giorno è giusto.
+
+**Un servizio a parte.** Come Emporia, la cisterna non c'entra con la
+ricarica:
+
+- `riscaldamento.py` gira come `riscaldamento.service`, con il suo ambiente
+  Python (`venv-riscaldamento/`, solo paho-mqtt) e priorità bassa. Usa ~30 MB.
+- Legge il DL2 ogni minuto, al secondo 40, e scrive `riscaldamento.json`
+  (scrittura atomica). Se il DL2 non risponde, riprova dopo 1, 2, 4... fino a
+  15 minuti e lo scrive nel file.
+- **Storico:** una riga al minuto in `riscaldamento_storia/AAAA-MM-GG.jsonl`,
+  8 giorni (~300 byte al minuto). All'avvio e dopo un'interruzione riempie i
+  buchi con lo storico del DL2, **un giorno per giro**: le letture in
+  diretta non si fermano più di un paio di minuti. Al primo avvio servono
+  ~10 minuti per avere tutti gli 8 giorni.
+- Il regolatore legge solo i file: `riscaldamento.json` per la pagina e per
+  Telegram, lo storico per i grafici. Se la centralina o il servizio si
+  fermano, la ricarica non se ne accorge.
+- Percorsi relativi alla sua cartella e impostazioni nel `.env`: è il primo
+  candidato da spostare sul server (MIGRAZIONE.md).
+
+**La pagina `/riscaldamento`:**
+
+- In alto quattro riquadri: cisterna (media), pannelli con la pompa solare,
+  kWh dal sole oggi, mandata alla casa.
+- Lo schema dell'impianto con le misure di adesso: il colore della cisterna
+  segue le sue sonde (blu sotto i 30 °C, rosso sopra i 75 °C), le pompe
+  accese sono verdi e il tratteggio sui tubi scorre quando la pompa del
+  circuito gira.
+- Sotto, l'elenco di sonde, pompe e valvole a gruppi.
+- Toccando una sonda, una pompa o un riquadro si apre il grafico: 1 ora, 6
+  ore, oggi (medie di 5 minuti) o 7 giorni (medie di mezz'ora), con adesso,
+  media, minimo e massimo. Per le pompe: quanto tempo sono state accese. Il
+  riquadro della cisterna apre tutte le sue sonde insieme, dall'alto (colore
+  scuro) al fondo (chiaro).
+
+**Verso Home Assistant** con una connessione MQTT sua (client
+`riscaldamento-<nome del computer>`, stesso utente del `.env`):
+
+- `solare/riscaldamento/online`: `online` / `offline` (Last Will, retained).
+- `solare/riscaldamento/stato`: un JSON al minuto, una chiave per sonda
+  (`t1`, `r1`, `f19`...), più `calore_oggi` e `calore_totale` in kWh.
+- `homeassistant/device/riscaldamento_solare/config`: MQTT Discovery del
+  dispositivo "Riscaldamento solare", 20 sensori
+  (`sensor.riscaldamento_solare_*`): temperature in °C, portata in L/h,
+  pressione in bar, pompe e valvola in %, calore dai pannelli di oggi e
+  totale (`total_increasing`). Gli ingressi non usati non ci sono; una sonda
+  guasta c'è, "sconosciuta". Senza dati per 5 minuti diventano "non
+  disponibili".
+
+**Credenziali:** `RESOL_URL`, `RESOL_UTENTE` e `RESOL_PASSWORD` nel `.env` del
+Pi.
+
+```sh
+# sul Pi, la prima volta (o dopo aver cambiato riscaldamento.service)
+cd /home/tressilloide/solar/regolatore-potenza-carica
+python3 -m venv venv-riscaldamento && ./venv-riscaldamento/bin/pip install paho-mqtt==2.1.0
+sudo cp riscaldamento.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now riscaldamento.service
+
+journalctl -u riscaldamento.service -n 20 -o cat    # cosa fa
+cat riscaldamento.json                              # le ultime misure
+tail -n 2 riscaldamento_storia/$(date +%F).jsonl    # gli ultimi minuti dello storico
+```
+
 ---
 
 ## 5. Dati verso Home Assistant e archivio sul server
@@ -891,6 +1017,9 @@ Home Assistant 2026.11 in Docker, configurazione in
 - **Dispositivo Emporia** (da `emporia.py`, 4.16): per generale, non
   misurati e ogni circuito la potenza (`sensor.emporia_frigo`, W) e i kWh di
   oggi (`sensor.emporia_frigo_oggi`).
+- **Dispositivo Riscaldamento solare** (da `riscaldamento.py`, 4.17): le
+  sonde della cisterna, dei pannelli e della casa, pompe e valvola, calore
+  dai pannelli (`sensor.riscaldamento_solare_*`).
 - **Panoramica**, vista Casa: in fondo c'è la sezione Fotovoltaico, con kWh
   prodotti oggi, kWh in auto e quota presa dal sole. Toccando il titolo si
   apre la dashboard Energia.
@@ -902,6 +1031,8 @@ Home Assistant 2026.11 in Docker, configurazione in
 - Bot Telegram e utente MQTT del Pi (`solare_pi`): nel `.env` del Pi.
 - Account dell'app Emporia Energy (`EMPORIA_EMAIL`, `EMPORIA_PASSWORD`): nel
   `.env` del Pi; i token che ne ricava `emporia.py` in `emporia_token.json`.
+- Datalogger RESOL della cisterna (`RESOL_URL`, `RESOL_UTENTE`,
+  `RESOL_PASSWORD`): nel `.env` del Pi.
 - Utente MQTT dei servizi del server (`solare_archivio`): in
   `/etc/solare/mosquitto_sub` e `/etc/solare/mosquitto_pub` (permessi 600).
 - Utenti di Mosquitto: `password.txt` del container Mosquitto.
@@ -999,7 +1130,8 @@ Da sapere sul clone del server:
   `/mnt/nas-hdd/backups/SERVER.md`, capitoli 13 e 17.
 
 Se cambia `emporia.py` va riavviato il suo servizio, a parte:
-`sudo systemctl restart emporia.service`. Il regolatore no.
+`sudo systemctl restart emporia.service`. Lo stesso per `riscaldamento.py`:
+`sudo systemctl restart riscaldamento.service`. Il regolatore no.
 
 Dopo un riavvio:
 

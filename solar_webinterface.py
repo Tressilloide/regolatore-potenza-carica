@@ -483,6 +483,60 @@ def check_auth(update: Update) -> bool:
         return False
     return True
 
+STATI_RISCALDAMENTO = {'interrotta': 'interrotta', 'cortocircuito': 'in corto', 'assente': 'assente'}
+
+def testo_riscaldamento(dati, adesso=None):
+    """Il messaggio di /riscaldamento: la cisterna solare come l'ha scritta
+    riscaldamento.py (servizio a parte). La cisterna in un blocco di codice,
+    dall'alto in basso."""
+    adesso = adesso or time.time()
+    esc = lambda t: ''.join('\\' + c if c in '_*`[' else c for c in str(t))
+    sonde = {x.get('chiave'): x for x in (dati or {}).get('sensori') or [] if isinstance(x, dict)}
+    if not sonde:
+        if (dati or {}).get('errore'):
+            return "⚠️ *Il datalogger RESOL non risponde*: " + esc(dati['errore'])
+        return ("📭 Nessun dato dalla centralina RESOL: il servizio riscaldamento non ha ancora scritto "
+                "niente (sul Pi: systemctl status riscaldamento).")
+    v = lambda k: (sonde.get(k) or {}).get('valore')
+    gradi = lambda x: '--' if x is None else f"{x:.1f}".replace('.', ',')
+    misura = dati.get('misura') or dati.get('aggiornato')
+    righe = ["🌡️ *Riscaldamento solare*" + (f" · misura delle {time.strftime('%H:%M', time.localtime(misura))}"
+                                          if misura else "")]
+    if dati.get('errore'):
+        dal = dati.get('errore_dal')
+        righe.append("⚠️ Il datalogger non risponde" + (f" dalle {time.strftime('%H:%M', time.localtime(dal))}" if dal else "")
+                     + ": " + esc(dati['errore']) + ". Questi sono gli ultimi dati.")
+    elif dati.get('aggiornato') and adesso - dati['aggiornato'] > 300:
+        righe.append(f"⚠️ Dati di {(adesso - dati['aggiornato']) / 60:.0f} minuti fa.")
+    if dati.get('avviso'):
+        righe.append("⚠️ " + esc(dati['avviso']))
+    if dati.get('errori_centralina'):
+        righe.append(f"⚠️ La centralina segnala un errore (codice {dati['errori_centralina']}).")
+    cisterna = [x for x in dati.get('sensori') or [] if isinstance(x, dict) and x.get('gruppo') == 'cisterna'
+                and x.get('stato') != 'assente']
+    valori = [x['valore'] for x in cisterna if x.get('valore') is not None]
+    calore = (dati.get('calore') or {}).get('oggi_kwh')
+    pompa = lambda k: f"al {v(k):.0f} %" if (v(k) or 0) > 0 else 'spenta'
+    righe += ["",
+              f"*Cisterna* {gradi(sum(valori) / len(valori)) if valori else '--'} °C in media",
+              f"*Pannelli* {gradi(v('t1'))} °C · pompa {pompa('r1')}"
+              + (f", {v('f19'):.0f} l/h" if (v('r1') or 0) > 0 and v('f19') is not None else ""),
+              f"*Calore dal sole oggi* {gradi(calore)} kWh",
+              f"*Casa* mandata {gradi(v('t3'))} °C, ritorno {gradi(v('t17'))} °C · pompa {pompa('r3')}",
+              ""]
+    tabella = [f"{'Cisterna':<17} {'°C':>8}"]
+    for x in cisterna:
+        nome = f"{x.get('nome', '').replace('Cisterna ', '')} {x.get('sigla', '')}"
+        valore = gradi(x['valore']) if x.get('valore') is not None else STATI_RISCALDAMENTO.get(x.get('stato'), '--')
+        tabella.append(f"{nome:<17} {valore:>8}")
+    righe.append("```\n" + "\n".join(tabella) + "\n```")
+    return "\n".join(righe)
+
+async def cmd_riscaldamento(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """La cisterna solare in garage, dal file di riscaldamento.py."""
+    if not check_auth(update): return
+    await update.message.reply_text(testo_riscaldamento(leggi_json(FILE_RISCALDAMENTO, {})), parse_mode='Markdown')
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
     msg = (
@@ -495,6 +549,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/previsione - Sole previsto oggi e domani\n"
         "/sessioni - Ultime sessioni di ricarica\n"
         "/emporia [oggi|quadro] - Consumi dei 16 circuiti di casa (Emporia)\n"
+        "/riscaldamento - La cisterna solare in garage (RESOL)\n"
         "/grafici [15m|1h|6h|24h|7g] - Grafico dell'andamento\n"
         "/fase - Rileva subito monofase/trifase\n\n"
         "*Controllo*\n"
@@ -1384,6 +1439,7 @@ def _registra_comandi(app):
         (["storico"], cmd_storico),
         (["sessioni"], cmd_sessioni),
         (["emporia", "circuiti"], cmd_emporia),
+        (["riscaldamento", "cisterna"], cmd_riscaldamento),
         (["grafici"], cmd_grafici),
         (["reset", "restart"], cmd_reset),
     ]

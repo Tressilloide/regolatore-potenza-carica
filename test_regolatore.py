@@ -1597,6 +1597,19 @@ class TestServizio(unittest.TestCase):
         with mock.patch.object(sw, 'FILE_RISCALDAMENTO', os.path.join(self.cartella.name, 'non_esiste.json')):
             r = client.get('/api/riscaldamento').get_json()
             self.assertEqual((r['success'], r['attivo']), (True, False))
+        # /riscaldamento su Telegram
+        dati = riscaldamento.componi(*[x for i, x in enumerate(riscaldamento.leggi_live(live_resol({
+            '000_2_0': 66.7, '010_2_0': 71.5, '014_2_0': -888.8, '006_2_0': 51.7, '076_1_0': 100.0, '060_4_0': 822.0,
+            '078_1_0': 0.0, '004_2_0': 25.1, '032_2_0': 23.7, '012_2_0': 999.9, '008_4_0': 20800.0}))) if i != 2], adesso=adesso)
+        testo = sw.testo_riscaldamento(dati, adesso + 30)
+        for pezzo in ('*Cisterna* 61,6 °C in media', 'pompa al 100 %, 822 l/h', '*Calore dal sole oggi* 20,8 kWh',
+                      'mandata 25,1 °C, ritorno 23,7 °C · pompa spenta'):
+            self.assertIn(pezzo, testo)
+        self.assertRegex(testo, r'in cima T6 +71,5\n')
+        self.assertRegex(testo, r'medio-bassa T8 +in corto\n')
+        self.assertNotIn('bassa T7', testo)                 # ingresso non usato
+        self.assertIn('Nessun dato', sw.testo_riscaldamento({}))
+        self.assertIn('non risponde', sw.testo_riscaldamento({'errore': 'URLError: timed out', 'aggiornato': None}))
         pagina = client.get('/riscaldamento').get_data(as_text=True)
         for pezzo in ('id="schema"', 'id="dialogo"', 'data-sensore="cisterna"', 'riscaldamento.js'):
             self.assertIn(pezzo, pagina)
