@@ -1,174 +1,188 @@
-# Dal Raspberry al server: piano di migrazione
+# Dal Raspberry al server
 
-Proposta del 2 dicembre 2026: **non è ancora stato spostato niente**. Qui c'è
-cosa gira sul Pi, cosa è già stato verificato sul server, la decisione da
-prendere prima, e i passi in ordine, compreso come tornare indietro.
+Fatto il **2 dicembre 2026**: regolatore, Emporia e riscaldamento girano sul
+server di casa (192.168.1.36), come app di CasaOS **Casa solare**. Il
+Raspberry (192.168.1.23) resta acceso con i servizi fermi, pronto per tornare
+indietro. Qui ci sono le scelte fatte, anche dove sono diverse dal piano di
+prima, come è andato il passaggio e come si torna indietro.
 
-## 1. Cosa gira oggi sul Raspberry
+## 1. Prima e dopo
 
-| Servizio | Cosa fa | Con chi parla |
+| | Sul Raspberry (fino al 2/12/2026) | Sul server (dal 2/12/2026) |
 |---|---|---|
-| `solar_web.service` | regolatore della ricarica, protezione del contatore, pagine web su :5000, bot Telegram, ponte MQTT | sensore OWL (multicast 224.192.32.19:22600), colonnina EVR (HTTP 192.168.1.22), Telegram, Mosquitto sul server |
-| `emporia.service` | circuiti di casa dal cloud Emporia (4.16) | cloud Emporia, Mosquitto |
-| `riscaldamento.service` | la cisterna solare dalla centralina RESOL (4.17) | datalogger DL2 (HTTP 192.168.1.30), Mosquitto |
+| Regolatore, pagine, Telegram, MQTT | `solar_web.service`, `venv/` | container `solare-regolatore` |
+| Circuiti di casa (Emporia) | `emporia.service`, `venv-emporia/` | container `solare-emporia` |
+| Riscaldamento solare (RESOL) | `riscaldamento.service`, `venv-riscaldamento/` | container `solare-riscaldamento` |
+| Cartella del progetto | `/home/tressilloide/solar/regolatore-potenza-carica` | lo stesso percorso |
+| Pagine | `http://192.168.1.23:5000` | `http://192.168.1.36:5000`, via Tailscale `http://100.113.88.90:5000`, icona "Casa solare" sulla home di CasaOS |
+| Python | 3.13.5 (Debian 13, aarch64) | 3.13 nell'immagine `solare-python:3.13` (il server ha 3.12) |
 
-**Sul Pi non c'è niente di collegato** (niente GPIO, USB, seriale): tutto
-passa dalla rete di casa. Quindi lo spostamento è solo software, e il Pi può
-restare acceso finché si vuole per tornare indietro.
+Come funziona sul server e come si fa un deploy: README, sezione 6.
 
-## 2. Già verificato sul server (2/12/2026)
+## 2. Le scelte
 
-- **Multicast del sensore OWL:** arriva già al server, lo ascolta
-  `owl-fotovoltaico` su 192.168.1.36. Sia lui sia il regolatore aprono la
-  porta con `SO_REUSEADDR`, quindi possono ascoltare insieme e ognuno riceve
-  tutti i pacchetti.
-- **Porta 5000:** libera.
-- **Datalogger RESOL:** risponde dal server come dal Pi (~4,5 s a lettura);
-  `riscaldamento.py` è stato provato dal server, con lo storico.
-- **Sistema:** Ubuntu 24.04, Python 3.12 (sul Pi 3.13), fuso **UTC**: le unit
-  hanno già `TZ=Europe/Rome`. Stesso utente `tressilloide`, quindi con la
-  cartella in `/home/tressilloide/solar/regolatore-potenza-carica` le unit
-  systemd del repo valgono così come sono.
-- **Manca `python3-venv`:** serve una volta `sudo apt install python3.12-venv`
-  (sudo sul server chiede la password: lo deve lanciare il boss).
-- **Test:** la suite (70 test) passa con Python 3.12 e le stesse librerie del
-  Pi (provata in un container `python:3.12-slim`).
-- **Dati da portare:** ~9 MB.
-- **Backup:** la home del server finisce già ogni notte nello storico
-  sull'HDD (capitolo 11 di SERVER.md). Sul Pi oggi non c'è backup, solo
-  `backup_dati/` sulla stessa scheda SD.
+**Docker con CasaOS, non systemd con i venv.** Il piano di prima consigliava
+systemd; poi sono cambiate due cose:
 
-## 3. La decisione da prendere prima: un solo computer per tutto
+- l'**icona sulla home di CasaOS**: CasaOS mostra da solo anche i progetti
+  compose avviati fuori dal pannello, e con le informazioni di `x-casaos` nel
+  compose li mostra come un'app vera, con icona, stato, riavvio e
+  collegamento alla porta 5000;
+- **niente sudo**: sul server manca `python3.12-venv` e le unit di systemd
+  vanno installate da root, mentre Docker non lo chiede. Anche la porta 5000
+  non andava aperta: ufw è spento.
 
-Oggi le catene sono due e indipendenti (README, sezione 1): se il server è
-spento l'auto carica lo stesso, regolata dal Pi. Dopo la migrazione il server
-diventa l'unico punto: se si ferma (riavvio per gli aggiornamenti, che oggi ne
-chiede già uno; un blocco; la corrente, con l'UPS non collegato via USB) la
-colonnina resta all'ultima potenza impostata, **senza protezione del
-contatore**, finché il server non riparte.
+In più l'immagine ha Python 3.13 come il Pi e le librerie alle sue versioni
+esatte, in tre ambienti separati come i tre venv.
 
-Proposta, almeno per i primi mesi: **il Pi resta come sentinella.** Un
-programmino di poche righe, al posto del regolatore, che ogni minuto guarda se
-il server risponde (la sua pagina o il ponte MQTT). Se tace da 5 minuti e
-l'auto sta caricando, porta la colonnina al minimo (`btn=P<minimo>`) o la
-ferma, e avvisa su Telegram (solo invio, niente polling). Prima va provato
-cosa fa la colonnina da sola senza comandi (resta all'ultimo setpoint? va in
-`Alone`?), con l'auto collegata e il Pi fermo per qualche minuto.
+- **Codice e stato fuori dall'immagine.** La cartella del progetto è montata
+  nei container allo stesso percorso che aveva sul Pi, con utente
+  `tressilloide` (1000). Rete dell'host, per il multicast del sensore e la
+  porta 5000; `TZ=Europe/Rome`, perché il server è in UTC.
+- **Segreti solo nel `.env`**, che i programmi leggono da soli. Mai in
+  `environment` o `env_file` del compose: `docker inspect` li mostrerebbe, e
+  `backup-sistema` salva proprio `docker inspect` di ogni container.
+- **Cambi al codice, minimi:**
+  - `OWL_INTERFACCIA` nel `.env`: l'indirizzo su cui ascoltare il multicast.
+    Senza, resta quello del Pi.
+  - `client_id` MQTT del regolatore e di Emporia col nome del computer, come
+    già il riscaldamento.
+  - I testi delle pagine e di Telegram non parlano più del Raspberry.
+  - Gli argomenti `solare/pi/*`, l'utente MQTT `solare_pi` e gli id dei
+    dispositivi di Home Assistant restano gli stessi: i sensori in HA e il
+    loro storico non cambiano.
 
-## 4. Come farli girare: systemd e venv (consigliato)
+**Niente giorno di prova in parallelo.** Il piano prevedeva un regolatore "in
+sola lettura" sul server accanto a quello del Pi. Ma due regolatori sulla
+stessa colonnina non si possono confrontare davvero: ciascuno vede l'auto
+rispondere ai comandi dell'altro. E un regolatore normale, appena parte,
+manda comandi alla colonnina, quindi sul server non è partito niente finché
+il Pi non era fermo. Al posto della prova:
 
-- **systemd + venv**, come sul Pi: stesse unit, stessi comandi, log con
-  `journalctl`, e il deploy resta un `git push` verso una cartella locale.
-  Serve solo `python3.12-venv`. **Consigliato.**
-- **Docker** (l'immagine `python:3.12-slim` c'è già): serve `network_mode:
-  host` per il multicast. Più isolato, ma un livello in più per log, riavvii e
-  aggiornamenti, senza un vero vantaggio qui.
+- i 70 test nell'immagine, senza rete;
+- sonde dal container, sulla rete dell'host, in sola lettura e senza
+  scrivere nulla, tutte riuscite il 2/12 alle 12:27:
+  - la colonnina letta via HTTP;
+  - una connessione a Mosquitto senza pubblicare niente;
+  - Telegram `getMe` (mai `getUpdates`, che avrebbe disturbato il bot del
+    Pi);
+  - il datalogger RESOL;
+  - il multicast del sensore OWL su 192.168.1.36 (pacchetti `solar` ed
+    `electricity`);
+- la porta 5000 raggiunta dal Pi, sia in rete di casa sia via Tailscale.
 
-## 5. Da cambiare nel codice prima (fase 0)
+**Rimandato:** salvare la sessione di ricarica in corso, così che un riavvio
+non la spezzi (6). Non è entrato nel passaggio: con due cambi insieme, un
+problema dopo il passaggio non si saprebbe a chi attribuirlo.
 
-Piccole modifiche, da fare e provare con calma mentre tutto gira ancora sul Pi:
+## 3. Il passaggio
 
-1. **Interfaccia del multicast:** oggi `IFACE` è scritta nel codice
-   (`192.168.1.23`, il Pi). Leggerla dal `.env` (es. `OWL_INTERFACCIA`, come fa
-   già `owl-fotovoltaico`), con 192.168.1.36 sul server.
-2. **client_id MQTT:** `solare-pi` ed `emporia-pi` sono fissi. Con il nome del
-   computer (come già `riscaldamento.py`) Pi e server non si buttano fuori a
-   vicenda dal broker durante le prove.
-3. **Modalità di prova in sola lettura** (`SOLO_LETTURA=1` nel `.env`): il
-   regolatore legge sensore e colonnina e calcola, ma non manda comandi alla
-   colonnina e non fa polling su Telegram. Serve per farlo girare un giorno sul
-   server accanto a quello del Pi e confrontare le decisioni. Due regolatori
-   veri insieme si contenderebbero la colonnina.
-4. **Telegram:** un solo processo per volta può fare polling (il secondo
-   prende `409 Conflict`). La modalità di prova sopra lo evita; al passaggio
-   vero si ferma prima il Pi.
-5. **MQTT_HOST** sul server: `127.0.0.1` (Mosquitto è in Docker sulla 1883).
-6. **La sessione in corso** vive solo in memoria: un riavvio durante una
-   carica la spezza (2/12/2026: la carica è continuata, ma i ~17 kWh del
-   mattino sono rimasti solo nei contatori del giorno). Salvarla in
-   `stato_energia.json` e riprenderla all'avvio rende innocui anche i riavvii
-   del server, che saranno più frequenti di quelli del Pi.
+Il 2/12/2026 alle **12:43**, con il via libera del boss, anche se l'auto stava
+caricando (a 10,7 kW, al 99%):
 
-Gli `unique_id` dei sensori di Home Assistant non cambiano: i dispositivi
-Colonnina, Emporia e Riscaldamento solare restano gli stessi, con il loro
-storico.
+1. **12:43:05**, sul Pi: `sudo systemctl disable --now solar_web emporia
+   riscaldamento`. Fermati con SIGTERM, cioè con i file di stato salvati;
+   tutti e tre `inactive` e `disabled`, così un riavvio del Pi non fa
+   ripartire un secondo regolatore.
+2. **12:43:08**, dal server: `rsync` dei soli file di stato (l'elenco è al
+   punto 4), 23 file, 1,7 MB. Il `.env` era già sul server, con
+   `MQTT_HOST=127.0.0.1` e `OWL_INTERFACCIA=192.168.1.36`.
+3. **12:43:09**: `docker compose up -d`. Alle 12:43:10 il regolatore ascoltava
+   su 192.168.1.36:22600 e aveva **adottato la carica in corso** senza
+   interromperla (setpoint 10692 W). La colonnina è rimasta senza
+   regolazione per 5 secondi.
 
-## 6. I passi
+Verifiche, tutte riuscite:
 
-### Fase 1: preparare il server (il Pi non si tocca)
+- pagine `/`, `/riscaldamento`, `/circuiti`, `/statistiche` e le API: 200
+  da 192.168.1.36;
+- sensore e colonnina online, lettura ogni 5 s;
+- MQTT: `solare/pi`, `solare/emporia` e `solare/riscaldamento` tutti
+  `online`; l'archivio del server (`pi/2026-12.jsonl`) riceve dal server
+  dalle 12:43:22;
+- Emporia collegato al cloud; il riscaldamento legge il DL2;
+- nessun conflitto Telegram (il bot del Pi era fermo);
+- CasaOS legge il compose senza errori;
+- Home Assistant, dopo il riavvio delle 12:44 per la card e i collegamenti:
+  Colonnina, Emporia e Riscaldamento solare con valori freschi;
+- stessi numeri del Pi negli ultimi minuti prima del passaggio (produzione
+  ~9,5 kW, auto a 10692 W, la stessa "casa" negativa).
+
+L'unico effetto della carica in corso: la sessione si è spezzata alle 12:43,
+come a ogni riavvio (6).
+
+## 4. Tornare indietro
+
+Il Pi ha ancora tutto: il codice della versione che ci girava (tag git
+`pi-2026-12-02`), i venv, il suo `.env` (con `MQTT_HOST` verso il server e
+senza `OWL_INTERFACCIA`, quindi ascolta su 192.168.1.23) e la copia dei file
+di stato fino al passaggio.
 
 ```sh
-sudo apt install python3.12-venv                      # una volta, lo lancia il boss
-mkdir -p ~/solar && cd ~/solar
-git clone /DATA/Documents/claude/regolatore-potenza-carica regolatore-potenza-carica
-cd regolatore-potenza-carica
-python3 -m venv venv && ./venv/bin/pip install Flask==3.1.3 requests matplotlib \
-    python-dotenv python-telegram-bot==22.7 paho-mqtt==2.1.0
-python3 -m venv venv-emporia && ./venv-emporia/bin/pip install pyemvue paho-mqtt==2.1.0
-python3 -m venv venv-riscaldamento && ./venv-riscaldamento/bin/pip install paho-mqtt==2.1.0
-./venv/bin/python -m unittest test_regolatore
+# 1. sul server: fermare i tre container
+cd /home/tressilloide/solar/regolatore-potenza-carica/server
+docker compose stop
+
+# 2. dal server: i file di stato aggiornati tornano sul Pi (non il .env)
+cd /home/tressilloide/solar/regolatore-potenza-carica
+rsync -a -r --files-from=- ./ pi:/home/tressilloide/solar/regolatore-potenza-carica/ <<'FILE'
+config_utente.json
+sessioni.json
+storico.jsonl
+storico_giornaliero.json
+stato_energia.json
+pianificazione.json
+statistiche_giorni.jsonl
+previsioni.jsonl
+emporia.json
+emporia_token.json
+emporia_giorno.json
+emporia_storia
+riscaldamento.json
+riscaldamento_storia
+backup_dati
+FILE
+
+# 3. sul Pi: riaccendere i servizi
+ssh pi 'sudo systemctl enable --now solar_web emporia riscaldamento'
 ```
 
-Il `.env` si copia dal Pi (`scp pi:...`, poi `chmod 600`) e si cambiano
-`MQTT_HOST` e `OWL_INTERFACCIA`. Nel clone di sviluppo si aggiunge il remote
-`server` verso questa cartella, come oggi `pi`.
+Poi in Home Assistant, vista Riscaldamento, rimettere `192.168.1.23` nel
+collegamento del titolo dello schema. La card no: con `:5000/riscaldamento`
+punta sempre al computer di Home Assistant, quindi il suo collegamento
+resterebbe sbagliato finché la pagina non torna sul server. Nel clone di
+sviluppo, `git push pi` e il remote `pi` funzionano come prima.
 
-### Fase 2: un giorno di prova in parallelo
+## 5. Il server come unico computer
 
-Il regolatore sul server in sola lettura (`SOLO_LETTURA=1`), da terminale o
-con una unit di prova su un'altra porta. Si confrontano setpoint calcolati,
-sessioni e contatori con quelli del Pi.
+Prima le catene erano due: se il server era spento, il Pi regolava lo
+stesso. Ora regolazione e dati stanno sullo stesso server. Se si ferma (un
+riavvio per gli aggiornamenti, un blocco, la corrente con l'UPS non
+collegato via USB), la colonnina resta all'ultima potenza impostata, **senza
+protezione del contatore**, finché il regolatore non riparte. Docker lo fa
+ripartire da solo all'avvio del server.
 
-### Fase 3: il passaggio (una sera, auto non in carica)
+**Proposta ancora aperta: il Pi come sentinella.** Un programmino di poche
+righe sul Pi:
 
-1. Sul Pi:
-   `sudo systemctl disable --now solar_web emporia riscaldamento`
-2. Dal server, i file di stato (il codice arriva da git, i venv non si
-   copiano):
-   ```sh
-   rsync -a --exclude 'venv*' --exclude '__pycache__' --exclude '.git' \
-       pi:/home/tressilloide/solar/regolatore-potenza-carica/ \
-       /home/tressilloide/solar/regolatore-potenza-carica/
-   ```
-   Sono: `.env`, `config_utente.json`, `sessioni.json`, `storico.jsonl`,
-   `storico_giornaliero.json`, `stato_energia.json`, `pianificazione.json`,
-   `statistiche_giorni.jsonl`, `previsioni.jsonl`, `backup_dati/`,
-   `emporia.json`, `emporia_token.json`, `emporia_giorno.json`,
-   `emporia_storia/`, `riscaldamento.json`, `riscaldamento_storia/`.
-3. Sul server: copiare le tre unit in `/etc/systemd/system/`, poi
-   `sudo systemctl daemon-reload && sudo systemctl enable --now solar_web emporia riscaldamento`.
-4. Controlli:
-   - il log dice "In ascolto su 192.168.1.36:22600" e arrivano i pacchetti;
-   - la colonnina si legge ogni 5 s;
-   - le pagine su `http://192.168.1.36:5000`;
-   - `/info` su Telegram;
-   - in Home Assistant, Colonnina, Emporia e Riscaldamento solare tornano
-     disponibili.
-5. Sul Pi, al posto del regolatore, la sentinella (sezione 3).
+- ogni minuto guarda se il regolatore sul server risponde;
+- se tace da 5 minuti e l'auto sta caricando, porta la colonnina al minimo
+  e avvisa su Telegram (solo invio).
 
-**Indirizzo nuovo delle pagine:** `http://192.168.1.36:5000` (anche via
-Tailscale, `100.113.88.90:5000`). Da aggiornare i segnalibri, l'icona sul
-telefono e, nella Panoramica di HA, vista Riscaldamento, il titolo dello
-schema e l'opzione `pagina` della card, che puntano a
-`http://192.168.1.23:5000/riscaldamento`.
+Prima va provato cosa fa la colonnina da sola senza comandi, con l'auto
+collegata.
 
-### Tornare indietro
+## 6. Ancora da fare
 
-Il Pi resta com'è, con codice e venv, almeno due settimane:
-
-1. sul server, `sudo systemctl disable --now solar_web emporia riscaldamento`;
-2. `rsync` dei file di stato dal server al Pi (lo stesso comando, al
-   contrario);
-3. sul Pi, `sudo systemctl enable --now solar_web emporia riscaldamento`.
-
-## 7. Dopo
-
-- **Documentazione:** README (sezioni 1, 4.13 e 6) e SERVER.md (capitolo 17)
-  da aggiornare: il servizio gira sul server, il deploy è un push locale.
-- **Il Pi:** sentinella, oppure libero.
-- **Priorità del regolatore:** sul server girano anche Immich (che a volte
-  carica la CPU) e Home Assistant. Il regolatore consuma poco, ma conviene
-  `Nice=-5` nella sua unit e `Nice=10` per emporia e riscaldamento (già
-  così).
-- **UPS:** collegarlo via USB al server (NUT), così con la corrente che manca
-  si spegne pulito. La colonnina, senza corrente, si ferma comunque.
+- **Sessione persistente:** salvare la sessione in corso in
+  `stato_energia.json` e riprenderla all'avvio. Con Docker i riavvii sono più
+  probabili (un aggiornamento di Docker riavvia i container).
+- **Sentinella** (5): da decidere.
+- **Monitoraggio:** i tre container sono già controllati come gli altri
+  (avviso se fermi o riavviati). Per avere anche l'avviso "il container non
+  esiste" vanno aggiunti a `EXPECTED_CONTAINERS` in
+  `/etc/homelab/homelab.env`, che è di root.
+- **Il Pi:** dopo un paio di settimane senza problemi, decidere cosa farne. Ci
+  gira anche un Immich 2.7.2, che non c'entra con questo progetto.
+- **Segnalibri e icona sul telefono:** dal vecchio `192.168.1.23:5000` al
+  nuovo indirizzo.

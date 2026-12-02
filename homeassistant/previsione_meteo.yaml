@@ -1,14 +1,14 @@
 # Pacchetto per Home Assistant: manda al regolatore la copertura nuvolosa
 # prevista, ora per ora, per le prossime 48 ore.
 #
-# Il Raspberry la usa per prevedere il sole (previsione.py): con le nuvole
+# Il regolatore la usa per prevedere il sole (previsione.py): con le nuvole
 # sa quanto rendera' il tetto domani, senza resta alla media degli ultimi
 # giorni. La fonte e' weather.forecast_home (met.no), che Home Assistant
 # interroga gia' per conto suo: non parte nessuna richiesta nuova verso
 # internet.
 #
 # Installazione: copiare questo file in config/packages/ e riavviare Home
-# Assistant (o ricaricare le automazioni). Nel registro del Pi compare
+# Assistant (o ricaricare le automazioni). Nel registro del regolatore compare
 # "[PREVISIONE] Meteo da Home Assistant: 48 ore" e la pagina, sotto "Sole
 # previsto", scrive "Dal meteo di Home Assistant".
 automation:
