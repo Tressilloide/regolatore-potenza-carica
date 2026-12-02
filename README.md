@@ -147,6 +147,7 @@ File principali:
 | `solar_webinterface.py` | Il servizio: lettura del sensore, colonnina, API della pagina web, bot Telegram, storico, sessioni |
 | `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`), i circuiti (`circuiti.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14, 4.16) |
 | `previsione.py` | Previsione del sole dalle statistiche e dal meteo di Home Assistant (4.15). Senza dipendenze esterne |
+| `homeassistant/riscaldamento/riscaldamento-schema-card.js` | Card di Home Assistant con lo schema del riscaldamento solare, come nella pagina (4.17) |
 | `homeassistant/previsione_meteo.yaml` | Pacchetto per Home Assistant che manda al Pi le nuvole previste (4.15) |
 | `statistiche.py` | Statistiche di lungo periodo: dai campioni al minuto ai numeri della pagina Statistiche (4.14). Senza dipendenze esterne |
 | `regolatore_classico.py` | L'algoritmo classico. Senza dipendenze esterne, lo usa anche il simulatore |
@@ -877,6 +878,23 @@ ricarica:
   totale (`total_increasing`). Gli ingressi non usati non ci sono; una sonda
   guasta c'è, "sconosciuta". Senza dati per 5 minuti diventano "non
   disponibili".
+
+**In Home Assistant c'è la scheda "Riscaldamento"** nella Panoramica (dal
+2/12/2026), come quella della Serra:
+
+- in alto lo schema dell'impianto, lo stesso della pagina, con la card
+  `custom:riscaldamento-schema-card` (sorgente in
+  `homeassistant/riscaldamento/`, installata in `/config/www/riscaldamento/`,
+  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.0.0`). Trova
+  da sola le entità dalla sigla; un tocco su una sonda apre il suo dettaglio
+  di HA, col grafico;
+- i riquadri di adesso, la cisterna in 7 giorni, pannelli e casa in 48 ore e
+  il calore dal sole giorno per giorno (30 giorni);
+- in Casa, il titolo della sezione "Riscaldamento solare" apre questa scheda.
+
+Per aggiornare la card: copiare il file in `/config/www/riscaldamento/` e
+alzare il `?v=` della risorsa (Impostazioni → Dashboard → Risorse), se no il
+browser tiene la versione vecchia.
 
 **Credenziali:** `RESOL_URL`, `RESOL_UTENTE` e `RESOL_PASSWORD` nel `.env` del
 Pi.
