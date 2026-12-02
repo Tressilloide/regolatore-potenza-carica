@@ -16,6 +16,7 @@ import datetime
 import itertools
 import gzip
 import copy
+import zlib
 from collections import deque
 import matplotlib
 
@@ -28,8 +29,9 @@ from matplotlib.ticker import MaxNLocator
 from matplotlib.dates import DateFormatter
 
 from dotenv import load_dotenv
-from telegram import Bot, Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram import Bot, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 from flask import Flask, jsonify, request, make_response
 
 from regolatore_pid import RegolatorePID
@@ -156,6 +158,8 @@ FILE_CONFIG = os.path.join(DIR_BASE, 'config_utente.json')
 FILE_STORICO = os.path.join(DIR_BASE, 'storico.jsonl')
 FILE_STORICO_GIORNALIERO = os.path.join(DIR_BASE, 'storico_giornaliero.json')
 FILE_SESSIONI = os.path.join(DIR_BASE, 'sessioni.json')
+# La sessione ancora aperta, per riprenderla dopo un riavvio (salva_sessione_aperta)
+FILE_SESSIONE_APERTA = os.path.join(DIR_BASE, 'sessione_aperta.json')
 FILE_STATO_ENERGIA = os.path.join(DIR_BASE, 'stato_energia.json')
 FILE_PIANO = os.path.join(DIR_BASE, 'pianificazione.json')
 FILE_STATISTICHE = os.path.join(DIR_BASE, 'statistiche_giorni.jsonl')
@@ -416,11 +420,13 @@ CODA_NOTIFICHE = queue.Queue(maxsize=100)
 _ultime_notifiche = {}   # dedup_key -> timestamp ultimo invio
 _dedup_lock = threading.Lock()
 
-def notifica(messaggio, dedup_key=None, min_intervallo=300):
+def notifica(messaggio, dedup_key=None, min_intervallo=300, pulsanti=None):
     """Accoda una notifica Telegram. NON blocca mai il chiamante.
 
     dedup_key: se valorizzata, ripetizioni dello stesso evento entro
     min_intervallo secondi vengono scartate (anti-spam).
+    pulsanti: righe di pulsanti sotto il messaggio, [[(testo, dati), ...], ...]
+    (vedi tastiera_carica).
     """
     if not API_KEY or not CHAT_ID:
         return
@@ -433,14 +439,15 @@ def notifica(messaggio, dedup_key=None, min_intervallo=300):
                 return
             _ultime_notifiche[dedup_key] = adesso
 
+    elemento = (messaggio, pulsanti)
     try:
-        CODA_NOTIFICHE.put_nowait(messaggio)
+        CODA_NOTIFICHE.put_nowait(elemento)
     except queue.Full:
         # Telegram irraggiungibile: scarto il piu' vecchio invece di crescere
         # senza limite (niente memory leak) e inserisco il nuovo.
         try:
             CODA_NOTIFICHE.get_nowait()
-            CODA_NOTIFICHE.put_nowait(messaggio)
+            CODA_NOTIFICHE.put_nowait(elemento)
         except (queue.Empty, queue.Full):
             pass
 
@@ -459,19 +466,23 @@ def _worker_notifiche():
     asyncio.set_event_loop(loop)
     bot = Bot(token=API_KEY)
 
-    async def _invia(testo):
+    async def _invia(testo, pulsanti):
         # Prima con Markdown (i messaggi usano *grassetto*); se il testo
         # contiene caratteri che Telegram non riesce a interpretare, si
-        # ripiega sul testo semplice invece di perdere la notifica.
+        # ripiega sul testo semplice invece di perdere la notifica. I
+        # pulsanti vanno in tutti e due i tentativi.
+        tastiera = markup(pulsanti)
         try:
-            await bot.send_message(chat_id=CHAT_ID, text=testo, parse_mode='Markdown')
+            await bot.send_message(chat_id=CHAT_ID, text=testo, parse_mode='Markdown',
+                                   reply_markup=tastiera)
         except Exception:
-            await bot.send_message(chat_id=CHAT_ID, text=testo)
+            await bot.send_message(chat_id=CHAT_ID, text=testo, reply_markup=tastiera)
 
     while True:
-        messaggio = CODA_NOTIFICHE.get()
+        elemento = CODA_NOTIFICHE.get()
+        messaggio, pulsanti = elemento if isinstance(elemento, tuple) else (elemento, None)
         try:
-            loop.run_until_complete(_invia(messaggio))
+            loop.run_until_complete(_invia(messaggio, pulsanti))
         except Exception as e:
             log_msg(f"[ERRORE TELEGRAM] Invio fallito: {e}")
         finally:
@@ -481,9 +492,10 @@ def _worker_notifiche():
 # GESTIONE TELEGRAM BOT (RICEZIONE COMANDI)
 # -----------------------------------------------------------
 def check_auth(update: Update) -> bool:
-    """Verifica che il comando provenga dall'utente autorizzato."""
-    if str(update.effective_chat.id) != str(CHAT_ID):
-        log_msg(f"[TELEGRAM] Tentativo di accesso non autorizzato da {update.effective_chat.id}")
+    """Verifica che il comando (o il pulsante) provenga dall'utente autorizzato."""
+    chat = update.effective_chat
+    if chat is None or str(chat.id) != str(CHAT_ID):
+        log_msg(f"[TELEGRAM] Tentativo di accesso non autorizzato da {chat.id if chat else '?'}")
         return False
     return True
 
@@ -545,6 +557,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
     msg = (
         "🤖 *Comandi Solar Controller*\n\n"
+        "🔘 Pulsanti: sotto /info e quando attacchi l'auto; anche /modalita, "
+        "/preset e /obiettivo scritti senza niente.\n\n"
         "*Stato*\n"
         "/info - Stato attuale del sistema\n"
         "/energia - Riepilogo energetico di oggi\n"
@@ -584,6 +598,11 @@ def descrizione_limite():
 
 async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
+    await update.message.reply_text(testo_info(), parse_mode='Markdown',
+                                    reply_markup=markup(tastiera_info()))
+
+def testo_info():
+    """Il messaggio di /info, anche per il pulsante Aggiorna."""
     with STATO_LOCK:
         fasi = list(SYSTEM_STATE['MONITOR_FASI'])
         wb_on = SYSTEM_STATE['WALLBOX_STATUS']
@@ -643,29 +662,34 @@ async def cmd_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg += "\n⚠️ *Centralina non raggiungibile*\n"
     if not sensore_ok:
         msg += "\n⚠️ *Nessun dato dal sensore*\n"
+    return msg
 
-    await update.message.reply_text(msg, parse_mode='Markdown')
+def comando_accendi():
+    """/accendi e il pulsante Accendi. HTTP sincrono: da chiamare fuori dal
+    loop del bot (asyncio.to_thread)."""
+    if not wallbox_instance:
+        return "❌ Controller Wallbox non disponibile."
+    # via lo spegnimento manuale: la regolazione automatica riprende
+    wallbox_instance.manual_off = False
+    wallbox_instance.turn_on()
+    return "✅ *Comando inviato:* Accensione Wallbox (override manuale disattivato)"
+
+def comando_spegni():
+    """/spegni e il pulsante Spegni: resta spenta finche' non la si riaccende."""
+    if not wallbox_instance:
+        return "❌ Controller Wallbox non disponibile."
+    wallbox_instance.manual_off = True
+    wallbox_instance.turn_off(True)
+    return "🛑 *Comando inviato:* Spegnimento Wallbox (override manuale attivo)"
 
 async def cmd_accendi(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
-    if not wallbox_instance:
-        await update.message.reply_text("❌ Controller Wallbox non disponibile.")
-        return
-    # clear any manual off override so automation can resume
-    wallbox_instance.manual_off = False
     # to_thread: turn_on fa HTTP sincrono, non deve bloccare il loop del bot
-    await asyncio.to_thread(wallbox_instance.turn_on)
-    await update.message.reply_text("✅ *Comando inviato:* Accensione Wallbox (override manuale disattivato)", parse_mode='Markdown')
+    await update.message.reply_text(await asyncio.to_thread(comando_accendi), parse_mode='Markdown')
 
 async def cmd_spegni(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
-    if not wallbox_instance:
-        await update.message.reply_text("❌ Controller Wallbox non disponibile.")
-        return
-    # activate manual off override so it stays off until /accendi
-    wallbox_instance.manual_off = True
-    await asyncio.to_thread(wallbox_instance.turn_off, True)
-    await update.message.reply_text("🛑 *Comando inviato:* Spegnimento Wallbox (override manuale attivo)", parse_mode='Markdown')
+    await update.message.reply_text(await asyncio.to_thread(comando_spegni), parse_mode='Markdown')
 
 def applica_impostazione(chiave, valore, origine):
     """Valida, applica e PERSISTE una singola impostazione.
@@ -948,7 +972,8 @@ async def cmd_modalita(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"⚙️ *Modalità:* {pianificatore_instance.descrizione() if pianificatore_instance else '?'}\n\n"
             "`/modalita sole` - solo il sole in più rispetto alla casa\n"
             f"`/modalita misto` - sole + {CONFIG['POTENZA_PRELEVABILE']} W dalla rete\n"
-            "`/modalita preset` - il preset scelto (vedi /preset)", parse_mode='Markdown')
+            "`/modalita preset` - il preset scelto (vedi /preset)\n\n"
+            "Oppure con i pulsanti:", parse_mode='Markdown', reply_markup=markup(tastiera_carica()))
         return
     ok, messaggio = await asyncio.to_thread(esegui_comando, 'modalita', context.args[0], 'TELEGRAM')
     await update.message.reply_text(f"{'✅' if ok else '⚠️'} {messaggio}")
@@ -963,8 +988,9 @@ async def cmd_preset(update: Update, context: ContextTypes.DEFAULT_TYPE):
                  for n, p in enumerate(elenco, 1)]
         await update.message.reply_text(
             "🎛️ *Preset*\n\n" + "\n".join(righe) +
-            "\n\nPer sceglierne uno: `/preset 2` oppure `/preset " + elenco[0]['nome'] +
-            "`.\nSi modificano dalla pagina web.", parse_mode='Markdown')
+            "\n\nPer sceglierne uno: un pulsante qui sotto, `/preset 2` oppure `/preset " +
+            elenco[0]['nome'] + "`.\nSi modificano dalla pagina web.", parse_mode='Markdown',
+            reply_markup=markup(tastiera_carica()))
         return
     scelta = " ".join(context.args)
     if scelta.isdigit() and 1 <= int(scelta) <= len(elenco):
@@ -1016,9 +1042,11 @@ async def cmd_obiettivo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         await update.message.reply_text(
             f"🎯 {pianificatore_instance.descrizione() if pianificatore_instance else '?'}\n\n"
-            "Usa: `/obiettivo 15 7:30` (15 kWh entro le 7:30) oppure `/obiettivo off`.\n"
+            "Usa: `/obiettivo 15 7:30` (15 kWh entro le 7:30) oppure `/obiettivo off`, "
+            "o i pulsanti qui sotto.\n"
             "Si carica col sole finché basta; se non basta per finire in tempo, "
-            "si integra con la rete quanto serve.", parse_mode='Markdown')
+            "si integra con la rete quanto serve.", parse_mode='Markdown',
+            reply_markup=markup(tastiera_obiettivo_kwh()))
         return
     ok, messaggio = esegui_comando('obiettivo', ' '.join(context.args), 'TELEGRAM')
     await update.message.reply_text(f"{'🎯' if ok else '⚠️'} {messaggio}")
@@ -1402,6 +1430,158 @@ async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"✅ *Re-inizializzazione completata*\n⚙️ Modalità rilevata: {modalita}", parse_mode='Markdown')
 
+# --- Pulsanti sotto i messaggi ---------------------------------------------------
+# Quando si attacca l'auto, sotto /info e sotto /modalita, /preset e /obiettivo
+# scritti senza niente. Un pulsante manda al bot solo i suoi "dati" (al massimo
+# 64 byte): li interpreta esegui_pulsante, che passa da esegui_comando come la
+# pagina web, Home Assistant e i comandi scritti. Valgono anche su un messaggio
+# vecchio, per lo stato di adesso: il messaggio si aggiorna dopo ogni scelta.
+OBIETTIVO_KWH = (5, 10, 15, 20, 30, 40)
+OBIETTIVO_ORE = ('6:00', '6:30', '7:00', '7:30', '8:00', '9:00', '12:00', '14:00', '18:00')
+
+def markup(righe):
+    """Righe di (testo, dati) -> la tastiera di Telegram (None se non ce n'e')."""
+    if not righe:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton(testo, callback_data=dati)
+                                  for testo, dati in riga] for riga in righe])
+
+def _sigla(nome):
+    """Firma corta del nome di un preset, nei dati del pulsante: se intanto
+    l'elenco e' cambiato, un pulsante vecchio non sceglie il preset sbagliato."""
+    return format(zlib.crc32(nome.encode('utf-8')) & 0xffff, '04x')
+
+def _spunta(testo, scelto):
+    return '✅ ' + testo if scelto else testo
+
+def tastiera_carica():
+    """Come caricare: modalita', preset e obiettivo. Quella attiva ha la spunta."""
+    modalita = CONFIG.get('MODALITA')
+    attivo = preset_attivo(CONFIG) if modalita == 'preset' else None
+    righe = [[(_spunta('☀️ Solo sole', modalita == 'sole'), 'm:sole'),
+              (_spunta('⚡ Sole + rete', modalita == 'misto'), 'm:misto')]]
+    preset = [(_spunta(f"🎛️ {p['nome']}", p is attivo), f"p:{i}:{_sigla(p['nome'])}")
+              for i, p in enumerate(CONFIG['PRESET'])]
+    righe += [preset[i:i + 3] for i in range(0, len(preset), 3)]
+    obiettivo = pianificatore_instance.obiettivo if pianificatore_instance else None
+    righe.append([('🎯 Obiettivo…', 'o')] + ([('✖️ Togli obiettivo', 'o:off')] if obiettivo else []))
+    return righe
+
+def tastiera_obiettivo_kwh():
+    scelte = [(f"{kwh} kWh", f"o:{kwh}") for kwh in OBIETTIVO_KWH]
+    obiettivo = pianificatore_instance.obiettivo if pianificatore_instance else None
+    return ([scelte[i:i + 3] for i in range(0, len(scelte), 3)]
+            + [[('↩️ Indietro', 'carica')] + ([('✖️ Togli obiettivo', 'o:off')] if obiettivo else [])])
+
+def tastiera_obiettivo_ora(kwh):
+    scelte = [(ora, f"o:{kwh:g}:{ora.replace(':', '').zfill(4)}") for ora in OBIETTIVO_ORE]
+    return [scelte[i:i + 3] for i in range(0, len(scelte), 3)] + [[('↩️ Indietro', 'o')]]
+
+def tastiera_info():
+    return [[('▶️ Accendi', 'w:on'), ('⏹️ Spegni', 'w:off')],
+            [('🔄 Aggiorna', 'i'), ('🚦 Come caricare', 'carica')]]
+
+def testo_carica(esito=None):
+    """Il messaggio dei pulsanti di carica; `esito` = (ok, frase) dell'ultima scelta."""
+    testo = f"🚦 *Carica:* {pianificatore_instance.descrizione() if pianificatore_instance else '?'}"
+    if esito:
+        testo += f"\n\n{'✅' if esito[0] else '⚠️'} {esito[1]}"
+    return testo
+
+def testo_auto_collegata(desc):
+    return (f"🔌 *Auto collegata* ({desc}). Come la carico?\n"
+            f"Adesso: {pianificatore_instance.descrizione() if pianificatore_instance else '?'}")
+
+def esegui_pulsante(dati):
+    """Esegue un pulsante. Ritorna (testo nuovo del messaggio o None, righe di
+    pulsanti, avviso breve per il telefono o None). Fa HTTP verso la colonnina
+    (accendi, spegni, limite dei preset): fuori dal loop del bot.
+
+    Dati: 'carica' | 'm:<modalita>' | 'p:<indice>:<sigla>' | 'o' | 'o:<kWh>'
+          | 'o:<kWh>:<HHMM>' | 'o:off' | 'i' | 'w:on' | 'w:off'."""
+    parti = str(dati or '').split(':')
+    tipo, n = parti[0], len(parti)
+    if tipo == 'carica' and n == 1:
+        return testo_carica(), tastiera_carica(), None
+    if tipo == 'i' and n == 1:
+        return testo_info(), tastiera_info(), 'Aggiornato'
+    if tipo == 'w' and n == 2 and parti[1] in ('on', 'off'):
+        esito = comando_accendi() if parti[1] == 'on' else comando_spegni()
+        avviso = 'Accensione inviata' if parti[1] == 'on' else 'Spegnimento inviato'
+        if esito.startswith('❌'):
+            avviso = 'Colonnina non disponibile'
+        return testo_info() + "\n" + esito, tastiera_info(), avviso
+    if tipo == 'm' and n == 2:
+        esito = esegui_comando('modalita', parti[1], 'TELEGRAM')
+        return testo_carica(esito), tastiera_carica(), esito[1]
+    if tipo == 'p' and n == 3:
+        elenco = CONFIG['PRESET']
+        sigle = [_sigla(p['nome']) for p in elenco]
+        if parti[1].isdigit() and int(parti[1]) < len(elenco) and sigle[int(parti[1])] == parti[2]:
+            indice = int(parti[1])
+        elif parti[2] in sigle:
+            indice = sigle.index(parti[2])      # lo stesso preset, spostato nell'elenco
+        else:
+            return testo_carica(), tastiera_carica(), "Quel preset non c'è più"
+        esito = esegui_comando('preset', str(indice), 'TELEGRAM')
+        return testo_carica(esito), tastiera_carica(), esito[1]
+    if tipo == 'o' and n == 1:
+        return ("🎯 *Obiettivo:* quanti kWh?\nSi carica col sole finché basta; se non basta "
+                "per finire in tempo, si integra con la rete.", tastiera_obiettivo_kwh(), None)
+    if tipo == 'o' and n == 2 and parti[1] == 'off':
+        esito = esegui_comando('obiettivo', 'off', 'TELEGRAM')
+        return testo_carica(esito), tastiera_carica(), esito[1]
+    if tipo == 'o' and n in (2, 3):
+        try:
+            kwh = float(parti[1])
+        except ValueError:
+            kwh = None
+        if kwh is not None and n == 2:
+            return (f"🎯 *{kwh:g} kWh* entro che ora? Oggi, o domani se è già passata.",
+                    tastiera_obiettivo_ora(kwh), None)
+        if kwh is not None and len(parti[2]) == 4 and parti[2].isdigit():
+            esito = esegui_comando('obiettivo', f"{kwh:g} {parti[2][:2]}:{parti[2][2:]}", 'TELEGRAM')
+            return testo_carica(esito), tastiera_carica(), esito[1]
+    return None, None, 'Pulsante non valido: riapri il menu'
+
+async def _modifica_messaggio(query, testo, righe):
+    """Riscrive il messaggio del pulsante premuto: Markdown, e se Telegram non
+    lo digerisce testo semplice, sempre con i pulsanti."""
+    tastiera = markup(righe)
+    for modo in ('Markdown', None):
+        try:
+            await query.edit_message_text(testo, parse_mode=modo, reply_markup=tastiera)
+            return
+        except BadRequest as e:
+            errore = str(e).lower()
+            if 'not modified' in errore:
+                return          # stesso testo e stessi pulsanti: niente da fare
+            if modo is None or 'parse' not in errore:
+                raise
+
+async def gestisci_pulsante(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Un pulsante premuto sotto un messaggio del bot."""
+    query = update.callback_query
+    if query is None:
+        return
+    if not check_auth(update):
+        await query.answer()
+        return
+    try:
+        testo, righe, avviso = await asyncio.to_thread(esegui_pulsante, query.data)
+    except Exception as e:
+        log_msg(f"[TELEGRAM] Pulsante {query.data}: {type(e).__name__}: {e}")
+        await query.answer('Errore: riprova o usa il comando scritto')
+        return
+    if testo is not None:
+        try:
+            await _modifica_messaggio(query, testo, righe)
+        except Exception as e:
+            # Messaggio troppo vecchio o non piu' raggiungibile: la scelta e'
+            # fatta lo stesso, lo dice l'avviso qui sotto
+            log_msg(f"[TELEGRAM] Messaggio del pulsante non aggiornato: {type(e).__name__}: {e}")
+    await query.answer((avviso or '')[:190] or None)
+
 async def gestore_errori_telegram(update, context):
     """Gestore errori di python-telegram-bot.
 
@@ -1452,6 +1632,8 @@ def _registra_comandi(app):
             app.add_handler(CommandHandler(nomi, funzione))
         except Exception as e:
             log_msg(f"[TELEGRAM] Handler {nomi} non registrato: {e}")
+    # I pulsanti sotto i messaggi (esegui_pulsante)
+    app.add_handler(CallbackQueryHandler(gestisci_pulsante))
 
     # Alias storici in CamelCase: se la versione di PTB li rifiuta, si perde
     # solo l'alias, non il bot.
@@ -1482,8 +1664,10 @@ def run_telegram_polling():
             app.add_error_handler(gestore_errori_telegram)
             log_msg(">>> BOT TELEGRAM ATTIVO. In attesa di comandi... <<<")
             attesa = 5
-            # stop_signals=None evita conflitti di segnali con il thread principale
-            app.run_polling(stop_signals=None, close_loop=False)
+            # stop_signals=None evita conflitti di segnali con il thread principale.
+            # allowed_updates: i comandi e i pulsanti premuti (callback_query)
+            app.run_polling(stop_signals=None, close_loop=False,
+                            allowed_updates=['message', 'callback_query'])
             log_msg("[TELEGRAM] Polling terminato.")
             return
         except Exception as e:
@@ -2275,6 +2459,9 @@ class WallboxController:
         self.ultimo_log_manual_off = 0
         # l'auto e' fisicamente collegata? (da status/desc della centralina)
         self.auto_collegata = False
+        # False fino alla prima lettura riuscita: un'auto gia' collegata
+        # all'avvio del servizio non e' "appena attaccata"
+        self.collegamento_letto = False
         # sta REALMENTE assorbendo? (pcar > 0) - decide i confini della sessione
         self.in_carica = False
         # Setpoint massimo dopo un intervento per il limite del contatore,
@@ -2435,8 +2622,16 @@ class WallboxController:
 
         # Energia caricata dall'ultima lettura: alla sessione e all'obiettivo
         if contatori_instance:
-            incremento = contatori_instance.energia_centralina(
-                abs(energia_grezza) / 1000.0, energia_grezza > 0)
+            kwh_letti = abs(energia_grezza) / 1000.0
+            # Prima lettura dopo un riavvio che ha ripreso una sessione: se il
+            # contatore e' ripartito, l'auto e' stata staccata (o la colonnina
+            # spenta) a servizio fermo e quella sessione e' finita.
+            if contatori_instance.verifica_ripresa(kwh_letti):
+                log_msg("[SESSIONE] Il contatore della centralina e' ripartito a servizio "
+                        "fermo: chiudo la sessione ripresa.")
+                contatori_instance.fine_sessione(fine=self.ultima_carica_vista)
+                self.in_carica = False
+            incremento = contatori_instance.energia_centralina(kwh_letti, energia_grezza > 0)
             if incremento > 0 and pianificatore_instance:
                 pianificatore_instance.aggiungi_energia(incremento)
 
@@ -2447,13 +2642,20 @@ class WallboxController:
             self.auto_collegata = collegata
             desc = dati.get('desc', '?')
             log_msg(f"[CENTRALINA] Stato connessione: {desc}")
-            notifica(f"🔌 Wallbox: {desc}", dedup_key='stato_connessione', min_intervallo=120)
+            if collegata and self.collegamento_letto:
+                # Appena attaccata: come caricarla, con i pulsanti. Prende il
+                # posto di "Wallbox: collegata", con lo stesso anti-spam.
+                notifica(testo_auto_collegata(desc), dedup_key='stato_connessione',
+                         min_intervallo=120, pulsanti=tastiera_carica())
+            else:
+                notifica(f"🔌 Wallbox: {desc}", dedup_key='stato_connessione', min_intervallo=120)
             # Auto staccata: l'obiettivo era per quella carica. Solo sulla
             # transizione, cosi' lo si puo' impostare anche prima di attaccarla.
             # Uno del programma settimanale invece riparte da zero (pianificatore.py).
             if era_collegata and not collegata and pianificatore_instance \
                     and pianificatore_instance.auto_scollegata():
                 notifica("🎯 Auto scollegata: obiettivo di carica annullato.")
+        self.collegamento_letto = True
 
         # --- Confini della sessione di ricarica ---------------------------
         # Si decidono QUI, sulla potenza realmente assorbita, non sui nostri
@@ -2976,6 +3178,9 @@ class ContatoriEnergia:
         # Ultima lettura del contatore 'energy' della centralina (kWh)
         self._energia_letta = None
         self._energia_letta_t = None
+        # True dopo riprendi_sessione_aperta, fino alla prima lettura della
+        # centralina (verifica_ripresa)
+        self.sessione_ripresa = False
 
     def azzera(self):
         self.solare_wh = 0.0
@@ -3060,6 +3265,20 @@ class ContatoriEnergia:
     def inizio_sessione(self):
         self.sessione = {'inizio': time.time(), 'wh_stimati': 0.0, 'wh_fv': 0.0,
                          'kwh_centralina': 0.0, 'misurata': False}
+        self.sessione_ripresa = False
+        salva_sessione_aperta(self)
+
+    def verifica_ripresa(self, kwh_letti):
+        """Alla prima lettura della centralina dopo aver ripreso una sessione
+        (riprendi_sessione_aperta). Il contatore 'energy' si azzera quando si
+        stacca il cavo o si spegne la colonnina: se e' sotto l'ultima lettura
+        salvata, la sessione ripresa e' finita a servizio fermo. Ritorna True
+        se va chiusa (lo fa il chiamante, che sa quando l'ha vista caricare)."""
+        if not self.sessione_ripresa:
+            return False
+        self.sessione_ripresa = False
+        return (self.sessione is not None and self._energia_letta is not None
+                and kwh_letti < self._energia_letta - 0.005)
 
     def energia_centralina(self, kwh_letti, misurata):
         """A ogni lettura di 'energy' della centralina (kWh dall'inserimento del
@@ -3099,6 +3318,14 @@ class ContatoriEnergia:
         """Chiude la sessione, la salva su disco e notifica. `fine`: quando
         l'auto ha smesso davvero (se la colonnina e' sparita, l'ultima volta
         che la si e' vista caricare)."""
+        try:
+            self._chiudi_sessione(fine)
+        finally:
+            # Anche per le sessioni lampo, che non si registrano: su disco
+            # non deve restare aperta una sessione che non c'e' piu'
+            salva_sessione_aperta(self)
+
+    def _chiudi_sessione(self, fine):
         s = self.sessione
         if s is None:
             return
@@ -3481,12 +3708,91 @@ def avvisa_ricarica():
         if r['kwh'] <= 0 or in_corso or time.time() - r['fine'] < PAUSA_FINE_RICARICA_S:
             return
         _ricarica.update(kwh=0.0, kwh_fv=0.0, inizio=0.0, fine=0.0, secondi=0.0)
+    salva_sessione_aperta()     # dopo un riavvio non deve ripartire la stessa notifica
     if r['kwh'] < RICARICA_DA_NOTIFICARE_KWH:
         return
     minuti = (r['fine'] - r['inizio']) / 60
     durata = f"{minuti:.0f} min" if minuti < 90 else f"{minuti / 60:.1f} ore".replace('.', ',')
     notifica(f"🔋 *Ricarica finita*: {r['kwh']:.1f} kWh in {durata}, ".replace('.', ',')
              + f"{r['kwh_fv'] / r['kwh'] * 100:.0f}% dal sole.")
+
+
+# --- La sessione aperta sopravvive ai riavvii -----------------------------------
+# Prima viveva solo in memoria: un riavvio (un deploy, un crash, il server che
+# riparte) spezzava la ricarica in corso, e il pezzo prima del riavvio non
+# veniva registrato (visto il 2/12/2026). Ora sta anche su disco, e all'avvio
+# la si riprende se il servizio e' stato fermo al massimo SESSIONE_OFFLINE_S
+# (la stessa attesa dopo cui una centralina muta chiude la sessione); se e'
+# stato fermo di piu', la si chiude e registra dov'era arrivata. Il contatore
+# della centralina va avanti anche a servizio fermo: con la sua ultima lettura
+# salvata, l'energia caricata nel frattempo si somma alla prima lettura dopo.
+
+def salva_sessione_aperta(contatori=None):
+    """Scrive su disco la sessione aperta, l'ultima lettura del contatore della
+    centralina e i pezzi della ricarica in corso. Ogni 60 s, quando una
+    sessione si apre o si chiude, e all'arresto del servizio."""
+    c = contatori or contatori_instance
+    if c is None:
+        return False
+    with STATO_LOCK:
+        stato = {
+            'salvato_il': time.time(),
+            'sessione': dict(c.sessione) if c.sessione is not None else None,
+            'energia_letta': c._energia_letta,
+            'energia_letta_t': c._energia_letta_t,
+            'ultima_carica_vista': wallbox_instance.ultima_carica_vista if wallbox_instance else None,
+            'ricarica': dict(_ricarica),
+        }
+    return scrivi_json(FILE_SESSIONE_APERTA, stato)
+
+def sessione_registrata(inizio):
+    """True se sessioni.json ha gia' la sessione iniziata a `inizio`: un arresto
+    fra la registrazione e il salvataggio dello stato non la duplica."""
+    for s in leggi_json(FILE_SESSIONI, []):
+        t = numero(s.get('inizio')) if isinstance(s, dict) else None
+        if t is not None and abs(t - inizio) < 0.001:
+            return True
+    return False
+
+def riprendi_sessione_aperta(contatori, wallbox, adesso=None):
+    """All'avvio, prima della prima lettura della centralina. Ritorna una frase
+    per il log, o None se non c'era nessuna sessione da riprendere."""
+    stato = leggi_json(FILE_SESSIONE_APERTA, {})
+    salvato = numero(stato.get('salvato_il'))
+    if salvato is None:
+        return None
+    adesso = adesso or time.time()
+    fermo = adesso - salvato
+    # I pezzi gia' chiusi della ricarica: per "Ricarica finita" e per la pagina
+    r = stato.get('ricarica')
+    if isinstance(r, dict):
+        pezzi = {chiave: numero(r.get(chiave)) for chiave in _ricarica}
+        if None not in pezzi.values() and pezzi['kwh'] > 0:
+            with STATO_LOCK:
+                _ricarica.update(pezzi)
+    # L'ultima lettura del contatore della centralina
+    letta, letta_t = numero(stato.get('energia_letta')), numero(stato.get('energia_letta_t'))
+    if letta is not None and letta_t is not None and letta_t <= adesso:
+        contatori._energia_letta, contatori._energia_letta_t = letta, letta_t
+    s = stato.get('sessione')
+    chiavi = ('inizio', 'wh_stimati', 'wh_fv', 'kwh_centralina')
+    if not isinstance(s, dict) or any(numero(s.get(chiave)) is None for chiave in chiavi):
+        return None
+    sessione = {chiave: numero(s.get(chiave)) for chiave in chiavi}
+    sessione['misurata'] = bool(s.get('misurata'))
+    if sessione_registrata(sessione['inizio']):
+        return None             # chiusa e registrata appena prima dell'arresto
+    vista = numero(stato.get('ultima_carica_vista')) or salvato
+    ora = time.strftime('%H:%M', time.localtime(sessione['inizio']))
+    contatori.sessione = sessione
+    if not 0 <= fermo <= CONFIG['SESSIONE_OFFLINE_S']:
+        contatori.fine_sessione(fine=min(vista, salvato))
+        return (f"servizio fermo da {fermo / 60:.0f} min: la sessione delle {ora} "
+                f"e' chiusa dov'era arrivata")
+    contatori.sessione_ripresa = True
+    wallbox.in_carica = True
+    wallbox.ultima_carica_vista = vista
+    return f"ripresa la sessione delle {ora} ({contatori.kwh_sessione():.2f} kWh finora)"
 
 
 # --- La ricarica in alto nella pagina ---------------------------------------------
@@ -3839,6 +4145,10 @@ def salva_tutto(motivo=""):
             contatori_instance.salva_stato()
     except Exception as e:
         log_msg(f"[ARRESTO] Salvataggio contatori fallito: {e}")
+    try:
+        salva_sessione_aperta()
+    except Exception as e:
+        log_msg(f"[ARRESTO] Salvataggio della sessione aperta fallito: {e}")
     if motivo:
         log_msg(f"[ARRESTO] Stato salvato ({motivo}).")
 
@@ -3894,6 +4204,7 @@ def thread_periodico(wallbox):
                 flush_storico()
                 if contatori_instance:
                     contatori_instance.salva_stato()
+                    salva_sessione_aperta()
             except Exception as e:
                 log_msg(f"[ERRORE] flush storico: {e}")
             prossimo_flush = adesso + CONFIG['STORICO_FLUSH_S']
@@ -4023,6 +4334,14 @@ def main():
                                     os.getenv('MQTT_USER'), os.getenv('MQTT_PASSWORD'), log=log_msg)
     wallbox_instance = WallboxController()
     wallbox = wallbox_instance
+    # La sessione rimasta aperta prima del riavvio: PRIMA della prima lettura
+    # della centralina (initialize), che altrimenti ne aprirebbe una nuova
+    try:
+        ripresa = riprendi_sessione_aperta(contatori_instance, wallbox)
+        if ripresa:
+            log_msg(f"[SESSIONE] All'avvio: {ripresa}.")
+    except Exception as e:
+        log_msg(f"[ERRORE] ripresa della sessione: {type(e).__name__}: {e}")
 
     # Modalita' e obiettivo: decidono la quota di rete per l'auto
     # (prelevabile_effettivo la chiede a CONFIG['PIANIFICATORE'])

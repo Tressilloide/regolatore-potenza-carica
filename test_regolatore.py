@@ -6,6 +6,7 @@ venv del Pi (Flask, python-telegram-bot, ...): senza, vengono saltati.
 Nessun test tocca la rete, la colonnina o i file del servizio: i file di
 stato vanno in una cartella temporanea.
 """
+import asyncio
 import gzip
 import json
 import os
@@ -995,6 +996,8 @@ except ImportError as e:      # Flask, telegram... non installati
     MOTIVO = f"librerie del servizio non installate ({e.name})"
 else:
     MOTIVO = ""
+# setUp sostituisce notifica con una che non fa niente: questa e' la vera
+_notifica_vera = sw.notifica if sw else None
 
 
 @unittest.skipIf(sw is None, MOTIVO)
@@ -1005,6 +1008,7 @@ class TestServizio(unittest.TestCase):
         self.patch = mock.patch.multiple(
             sw, FILE_CONFIG=os.path.join(d, 'config.json'),
             FILE_SESSIONI=os.path.join(d, 'sessioni.json'),
+            FILE_SESSIONE_APERTA=os.path.join(d, 'sessione_aperta.json'),
             FILE_STORICO_GIORNALIERO=os.path.join(d, 'giorni.json'),
             FILE_STATO_ENERGIA=os.path.join(d, 'energia.json'),
             FILE_PIANO=os.path.join(d, 'piano.json'),
@@ -1070,6 +1074,203 @@ class TestServizio(unittest.TestCase):
         self.assertFalse(wb.in_carica)
         s = sw.leggi_sessioni(1)[0]
         self.assertLessEqual(s['fine'], time.time() - 690)
+
+    def test_sessione_ripresa_dopo_un_riavvio(self):
+        adesso = time.time()
+        orologio = lambda t: mock.patch.object(sw.time, 'time', return_value=t)
+        # prima del riavvio: aperta da 40 minuti, 6 kWh contati dalla centralina
+        c, wb = sw.contatori_instance, sw.WallboxController()
+        with orologio(adesso - 2400):
+            c.inizio_sessione()
+        c.sessione.update(wh_stimati=6000.0, wh_fv=4500.0, kwh_centralina=6.0)
+        c._energia_letta, c._energia_letta_t = 6.0, adesso - 60
+        wb.ultima_carica_vista = adesso - 60
+        with mock.patch.object(sw, 'wallbox_instance', wb), orologio(adesso - 50):
+            sw.salva_tutto()                                # cosi' si ferma con SIGTERM
+        # il servizio riparte: oggetti nuovi
+        c2, wb2 = sw.ContatoriEnergia(), sw.WallboxController()
+        sw.contatori_instance = c2
+        self.assertIn('ripresa', sw.riprendi_sessione_aperta(c2, wb2, adesso=adesso))
+        self.assertAlmostEqual(c2.sessione['inizio'], adesso - 2400, places=3)
+        self.assertTrue(wb2.in_carica)
+        # prima lettura: carica ancora, e a servizio fermo il contatore e' andato avanti
+        with orologio(adesso):
+            wb2._assorbi_stato({'status': '3', 'desc': 'In carica', 'pcar': '7000', 'energy': '-6100'})
+        self.assertAlmostEqual(c2.sessione['inizio'], adesso - 2400, places=3)    # la stessa
+        self.assertAlmostEqual(c2.kwh_sessione(), 6.1)
+        # l'auto smette: una sessione sola, con tutta l'energia
+        with orologio(adesso + 60):
+            wb2._assorbi_stato({'status': '2', 'desc': 'Fermo', 'pcar': '0', 'energy': '-6200'})
+        self.assertIsNone(c2.sessione)
+        sessioni = sw.leggi_sessioni(10)
+        self.assertEqual(len(sessioni), 1)
+        self.assertAlmostEqual(sessioni[0]['kwh'], 6.2)
+        self.assertEqual(sessioni[0]['quota_fv'], 75.0)
+        self.assertEqual(sessioni[0]['minuti'], 41)
+        self.assertIsNone(sw.leggi_json(sw.FILE_SESSIONE_APERTA, {})['sessione'])
+
+    def test_sessione_vecchia_chiusa_dove_era_arrivata(self):
+        adesso = time.time()
+        c = sw.contatori_instance
+        c.sessione = {'inizio': adesso - 7200, 'wh_stimati': 3000.0, 'wh_fv': 3000.0,
+                      'kwh_centralina': 3.0, 'misurata': False}
+        with mock.patch.object(sw.time, 'time', return_value=adesso - 3600):
+            sw.salva_sessione_aperta()
+        salvato = sw.leggi_json(sw.FILE_SESSIONE_APERTA, {})
+        # servizio fermo da un'ora: niente ripresa, la sessione si chiude e si registra
+        c2, wb2 = sw.ContatoriEnergia(), sw.WallboxController()
+        sw.contatori_instance = c2
+        self.assertIn('chiusa', sw.riprendi_sessione_aperta(c2, wb2, adesso=adesso))
+        self.assertIsNone(c2.sessione)
+        self.assertFalse(wb2.in_carica)
+        sessioni = sw.leggi_sessioni(10)
+        self.assertEqual(len(sessioni), 1)
+        self.assertAlmostEqual(sessioni[0]['fine'], adesso - 3600, places=3)
+        self.assertEqual(sessioni[0]['kwh'], 3.0)
+        self.assertGreater(sw._ricarica['kwh'], 0)              # per "Ricarica finita"
+        # arresto prima di aggiornare lo stato: la stessa sessione non si registra due volte
+        sw.scrivi_json(sw.FILE_SESSIONE_APERTA, salvato)
+        c3 = sw.ContatoriEnergia()
+        self.assertIsNone(sw.riprendi_sessione_aperta(c3, sw.WallboxController(), adesso=adesso))
+        self.assertIsNone(c3.sessione)
+        self.assertEqual(len(sw.leggi_sessioni(10)), 1)
+        # file rovinato o assente: si parte come prima
+        sw.scrivi_json(sw.FILE_SESSIONE_APERTA, {'salvato_il': 'boh', 'sessione': 3})
+        self.assertIsNone(sw.riprendi_sessione_aperta(sw.ContatoriEnergia(), sw.WallboxController()))
+        os.remove(sw.FILE_SESSIONE_APERTA)
+        self.assertIsNone(sw.riprendi_sessione_aperta(sw.ContatoriEnergia(), sw.WallboxController()))
+
+    def test_sessione_ripresa_ma_auto_staccata_nel_frattempo(self):
+        adesso = time.time()
+        c = sw.contatori_instance
+        c.sessione = {'inizio': adesso - 1800, 'wh_stimati': 2000.0, 'wh_fv': 2000.0,
+                      'kwh_centralina': 2.0, 'misurata': False}
+        c._energia_letta, c._energia_letta_t = 2.0, adesso - 30
+        with mock.patch.object(sw.time, 'time', return_value=adesso - 30):
+            sw.salva_sessione_aperta()
+        c2, wb2 = sw.ContatoriEnergia(), sw.WallboxController()
+        sw.contatori_instance = c2
+        sw.riprendi_sessione_aperta(c2, wb2, adesso=adesso)
+        # staccata e riattaccata a servizio fermo: il contatore e' ripartito
+        with mock.patch.object(sw.time, 'time', return_value=adesso):
+            wb2._assorbi_stato({'status': '3', 'desc': 'In carica', 'pcar': '3000', 'energy': '-300'})
+        sessioni = sw.leggi_sessioni(10)
+        self.assertEqual(len(sessioni), 1)                      # la vecchia, chiusa com'era
+        self.assertEqual(sessioni[0]['kwh'], 2.0)
+        self.assertAlmostEqual(sessioni[0]['fine'], adesso - 30, places=3)
+        self.assertAlmostEqual(c2.sessione['inizio'], adesso, places=3)   # e una nuova
+        self.assertTrue(wb2.in_carica)
+
+    def test_pulsanti_telegram(self):
+        sw.CONFIG['MODALITA'] = 'misto'
+        sw.CONFIG['PRESET'] = [dict(p) for p in PRESET_BASE] + [
+            {'nome': '🌙' * 24, 'prelevabile': 2000, 'limite_kwh': 5}]
+        pulsanti = lambda righe: [b for riga in righe for b in riga]
+        righe = sw.tastiera_carica()
+        tutti = (pulsanti(righe) + pulsanti(sw.tastiera_obiettivo_kwh())
+                 + pulsanti(sw.tastiera_obiettivo_ora(12.5)) + pulsanti(sw.tastiera_info()))
+        for _, dati in tutti:
+            self.assertLessEqual(len(dati.encode('utf-8')), 64, dati)      # limite di Telegram
+        self.assertEqual(righe[0][1][0], '✅ ⚡ Sole + rete')
+        # modalita'
+        testo, righe, avviso = sw.esegui_pulsante('m:sole')
+        self.assertEqual(sw.CONFIG['MODALITA'], 'sole')
+        self.assertIn('Solo sole', testo)
+        self.assertEqual(righe[0][0][0], '✅ ☀️ Solo sole')
+        # preset: anche da un messaggio vecchio, se intanto l'elenco e' cambiato
+        notte = next(d for t, d in pulsanti(righe) if 'Notte' in t)
+        sw.esegui_pulsante(notte)
+        self.assertEqual(sw.CONFIG['MODALITA'], 'preset')
+        self.assertEqual(preset_attivo(sw.CONFIG)['nome'], 'Notte')
+        self.assertIn('✅ 🎛️ Notte', [t for t, _ in pulsanti(sw.tastiera_carica())])
+        sw.CONFIG['PRESET'] = sw.CONFIG['PRESET'][1:]           # tolto Veloce: Notte e' il primo
+        sw.CONFIG['PRESET_ATTIVO'] = 1
+        sw.esegui_pulsante(notte)
+        self.assertEqual(preset_attivo(sw.CONFIG)['nome'], 'Notte')
+        self.assertIn("non c'è più", sw.esegui_pulsante('p:0:zzzz')[2])
+        # obiettivo in due passi, poi via
+        self.assertIn('quanti kWh', sw.esegui_pulsante('o')[0])
+        testo, righe, _ = sw.esegui_pulsante('o:20')
+        self.assertIn('20 kWh', testo)
+        alle_730 = next(d for t, d in pulsanti(righe) if t == '7:30')
+        self.assertEqual(alle_730, 'o:20:0730')
+        testo, righe, avviso = sw.esegui_pulsante(alle_730)
+        self.assertEqual(sw.pianificatore_instance.obiettivo['kwh'], 20)
+        self.assertIn('Obiettivo', testo)
+        self.assertIn(('✖️ Togli obiettivo', 'o:off'), righe[-1])
+        sw.esegui_pulsante('o:off')
+        self.assertIsNone(sw.pianificatore_instance.obiettivo)
+        # accendi e spegni
+        testo, _, avviso = sw.esegui_pulsante('w:on')
+        self.assertEqual(avviso, 'Colonnina non disponibile')
+        self.assertIn('Stato Sistema', testo)
+        colonnina = mock.Mock()
+        with mock.patch.object(sw, 'wallbox_instance', colonnina):
+            testo, _, avviso = sw.esegui_pulsante('w:off')
+        colonnina.turn_off.assert_called_once_with(True)
+        self.assertTrue(colonnina.manual_off)
+        self.assertEqual(avviso, 'Spegnimento inviato')
+        self.assertIn('Spegnimento Wallbox', testo)
+        # pulsanti sconosciuti o rovinati
+        for dati in ('boh', 'm', 'o:x:0730', 'o:20:73', 'p:9', '', None):
+            self.assertIsNone(sw.esegui_pulsante(dati)[0], dati)
+        # la tastiera per Telegram
+        self.assertEqual(sw.markup(sw.tastiera_info()).inline_keyboard[0][0].callback_data, 'w:on')
+        self.assertIsNone(sw.markup([]))
+
+    def test_pulsante_premuto(self):
+        class Query:
+            def __init__(self, dati, errori=()):
+                self.data, self.errori, self.modifiche, self.risposte = dati, list(errori), [], []
+
+            async def edit_message_text(self, testo, parse_mode=None, reply_markup=None):
+                self.modifiche.append((parse_mode, reply_markup is not None))
+                if self.errori:
+                    raise self.errori.pop(0)
+
+            async def answer(self, testo=None):
+                self.risposte.append(testo)
+
+        def premi(query, chat_id=42):
+            update = types.SimpleNamespace(callback_query=query,
+                                           effective_chat=types.SimpleNamespace(id=chat_id))
+            with mock.patch.object(sw, 'CHAT_ID', '42'):
+                asyncio.run(sw.gestisci_pulsante(update, None))
+            return query
+
+        # Markdown rifiutato: di nuovo in testo semplice, sempre con i pulsanti
+        q = premi(Query('m:sole', [sw.BadRequest("Can't parse entities: boh")]))
+        self.assertEqual(q.modifiche, [('Markdown', True), (None, True)])
+        self.assertEqual(q.risposte, ['Modalità: Solo sole'])
+        # stesso testo di prima: per Telegram "not modified", non e' un errore
+        q = premi(Query('carica', [sw.BadRequest('Message is not modified: boh')]))
+        self.assertEqual(len(q.modifiche), 1)
+        self.assertEqual(q.risposte, [None])
+        # messaggio non piu' modificabile: la scelta vale lo stesso, lo dice l'avviso
+        q = premi(Query('m:misto', [sw.BadRequest('Message to edit not found')]))
+        self.assertEqual(sw.CONFIG['MODALITA'], 'misto')
+        self.assertEqual(q.risposte, ['Modalità: Sole + rete'])
+        # da un'altra chat: niente
+        q = premi(Query('m:sole'), chat_id=999)
+        self.assertEqual(sw.CONFIG['MODALITA'], 'misto')
+        self.assertEqual((q.modifiche, q.risposte), ([], [None]))
+
+    def test_auto_collegata_con_i_pulsanti(self):
+        inviate = []
+        with mock.patch.object(sw, 'notifica', lambda m, *a, **k: inviate.append((m, k.get('pulsanti')))):
+            wb = sw.WallboxController()
+            for stato, desc in (('1', 'Collegata'), ('0', 'Non collegata'), ('1', 'Collegata')):
+                wb._assorbi_stato({'status': stato, 'desc': desc, 'pcar': '0', 'energy': '0'})
+        # gia' collegata all'avvio del servizio: niente domanda; staccata: niente domanda
+        self.assertEqual([p is None for _, p in inviate], [True, True, False])
+        self.assertIn('Auto collegata', inviate[2][0])
+        self.assertEqual(inviate[2][1][0][0][1], 'm:sole')
+        # in coda vanno testo e pulsanti insieme
+        while not sw.CODA_NOTIFICHE.empty():
+            sw.CODA_NOTIFICHE.get_nowait()
+        with mock.patch.multiple(sw, API_KEY='x', CHAT_ID='1'):
+            _notifica_vera('prova', pulsanti=[[('A', 'a')]])
+        self.assertEqual(sw.CODA_NOTIFICHE.get_nowait(), ('prova', [[('A', 'a')]]))
 
     def test_niente_accensione_se_la_centralina_non_risponde(self):
         wb = sw.WallboxController()

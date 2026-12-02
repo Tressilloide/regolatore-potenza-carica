@@ -422,6 +422,21 @@ aggiunge distacchi a quelli che la casa farebbe da sola.
   conto suo: fino al 10/11/2026 veniva dai contatori del giorno, e le
   sessioni a cavallo della mezzanotte uscivano con la quota vuota o
   negativa.
+- **Dopo un riavvio** (dal 2/12/2026): la sessione aperta sta anche in
+  `sessione_aperta.json`, salvata ogni minuto, quando si apre o si chiude e
+  all'arresto del servizio. All'avvio si riprende se il servizio è stato
+  fermo al massimo 10 minuti (`SESSIONE_OFFLINE_S`). Il contatore della
+  centralina va avanti anche a servizio fermo: con la sua ultima lettura
+  salvata, l'energia caricata nel frattempo entra nella sessione alla prima
+  lettura dopo.
+  - Fermo da più di 10 minuti: la sessione si chiude e si registra dov'era
+    arrivata, invece di perdersi.
+  - Auto staccata a servizio fermo (il contatore è ripartito): la sessione
+    ripresa si chiude alla prima lettura, e se l'auto carica ne parte una
+    nuova.
+  - Si riprendono anche i pezzi già chiusi della ricarica, così "Ricarica
+    finita" e la pagina contano tutta la ricarica. Una sessione già
+    registrata non si registra due volte.
 - **Contatori del giorno:** integrano le potenze di ogni minuto: sole,
   prelievo, immissione, auto, auto dal sole, minuti di carica. Si salvano in
   `stato_energia.json` e ripartono dopo un riavvio.
@@ -538,6 +553,24 @@ modifica, quindi il browser prende subito quelli nuovi).
 | `/limite <kWh>` | Limite di energia |
 | `/algoritmo [classico\|pid]`, `/pid ...` | Scelta e taratura dell'algoritmo |
 
+**Pulsanti** (dal 2/12/2026), per non dover scrivere i comandi:
+
+- Quando si attacca l'auto arriva "Auto collegata, come la carico?" con i
+  pulsanti Solo sole, Sole + rete, uno per preset e Obiettivo: kWh e ora in
+  due passi, più "Togli obiettivo" se ce n'è uno. Prende il posto della
+  notifica "Wallbox: collegata"; non arriva per un'auto già collegata quando
+  il servizio parte.
+- Sotto `/info`: Accendi, Spegni, Aggiorna (riscrive lo stato) e Come
+  caricare. Anche `/modalita`, `/preset` e `/obiettivo` scritti senza niente
+  mostrano i pulsanti.
+- La scelta attiva ha la spunta, e il messaggio si aggiorna dopo ogni tocco.
+  I pulsanti passano da `esegui_comando`, come la pagina e Home Assistant, e
+  valgono anche su un messaggio vecchio, per lo stato di adesso. Un preset si
+  riconosce dal nome anche se intanto l'elenco è cambiato; se non c'è più,
+  non si sceglie niente.
+- Le scelte dell'obiettivo (kWh e orari) sono `OBIETTIVO_KWH` e
+  `OBIETTIVO_ORE` in `solar_webinterface.py`.
+
 Notifiche automatiche (dal 16/11/2026 poche: prima in una sera ne arrivavano
 decine):
 
@@ -551,8 +584,9 @@ decine):
 - **Avvio e riepilogo:** avvio del sistema, riepilogo alle 23; la domenica
   alla stessa ora anche il rapporto della settimana (si spegne dalle
   impostazioni della pagina).
-- **Auto e colonnina:** auto collegata o scollegata, cambio fase, colonnina
-  non raggiungibile o non in modalità `Man`.
+- **Auto e colonnina:** auto collegata (con i pulsanti per scegliere come
+  caricarla) o scollegata, cambio fase, colonnina non raggiungibile o non in
+  modalità `Man`.
 - **Potenza:** potenza massima raggiunta, carica spenta per poco sole,
   intervento del limite del contatore ⚡.
 - **Pianificazione:** obiettivo raggiunto 🎯 o non raggiunto
@@ -608,6 +642,7 @@ percorso che aveva sul Pi), montata nei container:
 | `previsioni.jsonl` | La previsione fatta ogni sera per il giorno dopo (4.15) |
 | `storico_giornaliero.json` | I vecchi totali di ogni giorno. Dall'11/11/2026 non lo legge più nessuno: "Ultimi 14 giorni" e `/storico` usano l'archivio delle statistiche |
 | `sessioni.json` | Ultime 200 sessioni di ricarica |
+| `sessione_aperta.json` | La sessione di ricarica aperta, l'ultima lettura del contatore della centralina e i pezzi della ricarica in corso, per riprenderli dopo un riavvio (4.9) |
 | `pianificazione.json` | Obiettivo in corso |
 | `stato_energia.json` | Contatori di oggi, per ripartire dopo un riavvio |
 | `.env` | Credenziali e indirizzi (4.12), permessi 600 |
@@ -1163,10 +1198,10 @@ Dopo un riavvio (del container o del server):
 - la carica in corso continua;
 - il limite kWh resta com'è sulla colonnina;
 - modalità e obiettivo ripartono da dove erano;
-- ma la **sessione** in corso riparte da zero, perché vive solo in memoria.
-  I kWh di prima restano nei contatori del giorno, non nella riga della
-  sessione. Visto il 2/12/2026: riavvio alle 11:40 con l'auto a 10,8 kW, la
-  carica è continuata, i ~17 kWh dalle 10:29 non hanno una sessione loro.
+- la **sessione** in corso riprende, se il servizio è stato fermo al massimo
+  10 minuti; altrimenti si chiude e si registra dov'era arrivata (4.9). Fino
+  al 2/12/2026 viveva solo in memoria: quel giorno il riavvio delle 11:40, con
+  l'auto a 10,8 kW, ha lasciato i ~17 kWh dalle 10:29 senza una sessione loro.
 - Meglio non riavviare alle 20 e alle 23: previsione del giorno dopo e
   riepilogo su Telegram verrebbero rifatti.
 
