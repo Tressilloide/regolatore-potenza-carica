@@ -142,9 +142,9 @@ sessioni e contatori con quelli del Pi.
 5. Sul Pi, al posto del regolatore, la sentinella (sezione 3).
 
 **Indirizzo nuovo delle pagine:** `http://192.168.1.36:5000` (anche via
-Tailscale, `100.113.88.90:5000`). Da aggiornare i segnalibri e l'icona sul
-telefono. Il collegamento "Raspberry" nella Panoramica di HA, se c'è, va
-aggiornato anche lui.
+Tailscale, `100.113.88.90:5000`). Da aggiornare i segnalibri, l'icona sul
+telefono e, nella Panoramica di HA (vista Casa), il titolo della sezione
+"Riscaldamento solare", che apre `http://192.168.1.23:5000/riscaldamento`.
 
 ### Tornare indietro
 
