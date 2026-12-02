@@ -7,7 +7,7 @@ una quota di rete (per esempio per caricare di notte), senza mai far saltare il
 contatore. Si controlla da una pagina web e da Telegram, e i dati finiscono in
 Home Assistant e in un archivio al minuto sul server di casa.
 
-Stato al 2 dicembre 2026: dalla sera del 2 dicembre tutto gira **sul server
+Stato al 2 dicembre 2026: dalle 12:43 del 2 dicembre tutto gira **sul server
 di casa** (192.168.1.36), in Docker, come app **Casa solare** di CasaOS
 (sezione 6); prima girava su un Raspberry Pi (192.168.1.23), che resta acceso,
 fermo, per tornare indietro ([MIGRAZIONE.md](MIGRAZIONE.md)). Gira il branch
