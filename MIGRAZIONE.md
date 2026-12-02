@@ -174,15 +174,19 @@ collegata.
 
 ## 6. Ancora da fare
 
-- **Sessione persistente:** salvare la sessione in corso in
-  `stato_energia.json` e riprenderla all'avvio. Con Docker i riavvii sono più
-  probabili (un aggiornamento di Docker riavvia i container).
-- **Sentinella** (5): da decidere.
+- ~~**Sessione persistente**~~: fatta il 2/12/2026 (commit 5ed396a). La
+  sessione aperta sta in `sessione_aperta.json` e si riprende all'avvio
+  (README, 4.9).
+- **Sentinella** (5): non sul Pi, che il 2/12/2026 il boss ha deciso di
+  staccare del tutto.
 - **Monitoraggio:** i tre container sono già controllati come gli altri
   (avviso se fermi o riavviati). Per avere anche l'avviso "il container non
   esiste" vanno aggiunti a `EXPECTED_CONTAINERS` in
   `/etc/homelab/homelab.env`, che è di root.
-- **Il Pi:** dopo un paio di settimane senza problemi, decidere cosa farne. Ci
-  gira anche un Immich 2.7.2, che non c'entra con questo progetto.
+- **Il Pi:** verrà staccato del tutto (deciso il 2/12/2026). Prima va
+  controllato che l'Immich 2.7.2 che ci gira, e che non c'entra con questo
+  progetto, non abbia niente che non sta anche altrove. Una volta staccato,
+  il ritorno indietro (4) non è più possibile: allora vanno aggiornati questo
+  file, il README (6) e SERVER.md.
 - **Segnalibri e icona sul telefono:** dal vecchio `192.168.1.23:5000` al
   nuovo indirizzo.
