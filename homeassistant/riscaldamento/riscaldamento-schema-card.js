@@ -11,6 +11,9 @@
  *      sopra i 75 °C), dall'alto in basso dove sono davvero;
  *    - le pompe accese sono verdi e il tratteggio sui tubi scorre quando la
  *      pompa del circuito gira;
+ *    - il ritorno ai pannelli esce dalla cisterna dal ramo alto o da quello
+ *      basso, come sceglie la valvola a tre vie R2: il ramo chiuso e' grigio
+ *      (R2 chiusa: quello basso; R2 aperta: quello alto; senza dato nessuno);
  *    - una sonda guasta (la centralina non la legge) e' rossa e dice "guasta";
  *    - un tocco su una sonda, una pompa o la valvola apre il dettaglio
  *      dell'entita' di Home Assistant, col suo grafico.
@@ -35,7 +38,7 @@
  * ============================================================================
  */
 
-const VERSIONE = '1.1.0';
+const VERSIONE = '1.2.0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const Base = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
 
@@ -107,9 +110,13 @@ const SCHEMA = `
   </defs>
   <g class="circuito" id="c_solare">
     <path class="tubo caldo" d="M125 92H176V147H200M176 147V352H200"/>
-    <path class="tubo freddo" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+    <path class="tubo freddo ramo-alto" d="M200 160H150V300"/>
+    <path class="tubo freddo ramo-basso" d="M200 372H150V300"/>
+    <path class="tubo freddo" d="M150 300H31V176"/>
     <path class="flusso" d="M125 92H176V147H200M176 147V352H200"/>
-    <path class="flusso" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+    <path class="flusso ramo-alto" d="M200 160H150V300"/>
+    <path class="flusso ramo-basso" d="M200 372H150V300"/>
+    <path class="flusso" d="M150 300H31V176"/>
   </g>
   <g class="circuito" id="c_casa">
     <path class="tubo caldo" d="M245 110V60H460"/>
@@ -210,6 +217,11 @@ const STILE = `
   .animato .circuito.attivo .flusso { animation: scorri 1.1s linear infinite; }
   @keyframes scorri { to { stroke-dashoffset: -14; } }
   @media (prefers-reduced-motion: reduce) { .animato .circuito.attivo .flusso { animation: none; } }
+  /* il ramo che la valvola R2 tiene chiuso: grigio e senza flusso */
+  .radice [data-r2="chiusa"] .tubo.ramo-basso,
+  .radice [data-r2="aperta"] .tubo.ramo-alto { stroke: var(--disabled-text-color, #bdbdbd); }
+  .radice .circuito[data-r2="chiusa"] .flusso.ramo-basso,
+  .radice .circuito[data-r2="aperta"] .flusso.ramo-alto { opacity: 0; animation: none; }
   .pannello { fill: rgba(33, 150, 243, .16); stroke: var(--secondary-text-color, #727272); stroke-width: 1.5; stroke-linejoin: round; }
   .pannello-righe { stroke: var(--secondary-text-color, #727272); stroke-opacity: .6; stroke-width: 1; }
   .cisterna { fill: none; stroke: var(--secondary-text-color, #727272); stroke-width: 2; }
@@ -373,6 +385,8 @@ class RiscaldamentoSchemaCard extends Base {
       this._ombra.getElementById('s_' + k).classList.toggle('accesa', x > 0);
     });
     this._ombra.getElementById('c_solare').classList.toggle('attivo', v('r1') > 0);
+    // il ramo che la valvola R2 tiene chiuso diventa grigio (STILE)
+    this._ombra.getElementById('c_solare').dataset.r2 = v('r2') === null ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
     this._ombra.getElementById('c_casa').classList.toggle('attivo', v('r3') > 0);
     this._ombra.querySelectorAll('.sonda[data-sensore]').forEach(g => {
       const l = letti[g.dataset.sensore];

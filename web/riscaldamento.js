@@ -183,6 +183,8 @@ function mostra(d) {
         $('s_' + k).classList.toggle('accesa', v(k) > 0);
     });
     $('c_solare').classList.toggle('attivo', v('r1') > 0);
+    /* il ramo che la valvola R2 tiene chiuso diventa grigio (riscaldamento.css) */
+    $('c_solare').dataset.r2 = manca(v('r2')) ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
     $('c_casa').classList.toggle('attivo', v('r3') > 0);
     document.querySelectorAll('.schema .sonda[data-sensore]').forEach(g =>
         g.classList.toggle('guasta', !!sonde[g.dataset.sensore] && manca(sonde[g.dataset.sensore].valore)));

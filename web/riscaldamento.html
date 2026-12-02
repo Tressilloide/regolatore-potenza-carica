@@ -59,12 +59,18 @@
                     <clipPath id="c_cisterna"><rect x="200" y="110" width="90" height="270" rx="16"/></clipPath>
                 </defs>
 
-                <!-- circuito solare: caldo dai pannelli alla cisterna -->
+                <!-- circuito solare: caldo dai pannelli alla cisterna. Il ritorno
+                     ai pannelli esce dalla cisterna dal ramo alto o da quello basso,
+                     come sceglie la valvola R2: il ramo chiuso diventa grigio -->
                 <g class="circuito" id="c_solare">
                     <path class="tubo caldo" d="M125 92H176V147H200M176 147V352H200"/>
-                    <path class="tubo freddo" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+                    <path class="tubo freddo ramo-alto" d="M200 160H150V300"/>
+                    <path class="tubo freddo ramo-basso" d="M200 372H150V300"/>
+                    <path class="tubo freddo" d="M150 300H31V176"/>
                     <path class="flusso caldo" d="M125 92H176V147H200M176 147V352H200"/>
-                    <path class="flusso freddo" d="M200 160H150V300M200 372H150V300M150 300H31V176"/>
+                    <path class="flusso freddo ramo-alto" d="M200 160H150V300"/>
+                    <path class="flusso freddo ramo-basso" d="M200 372H150V300"/>
+                    <path class="flusso freddo" d="M150 300H31V176"/>
                 </g>
                 <!-- circuito della casa: dall'alto della cisterna alla casa e ritorno in fondo -->
                 <g class="circuito" id="c_casa">
@@ -160,7 +166,7 @@
                 <g id="s_cisterna_sonde"></g>
             </svg>
             </div>
-            <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno. Il tratteggio si muove quando la pompa del circuito è accesa.</p>
+            <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno; grigio: il ramo che la valvola R2 tiene chiuso (con R2 chiusa quello in basso, aperta quello in alto). Il tratteggio si muove quando la pompa del circuito è accesa.</p>
         </section>
 
         <section class="scheda" aria-labelledby="t_sonde">
