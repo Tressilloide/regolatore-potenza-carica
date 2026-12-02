@@ -438,7 +438,7 @@ function mostraStoria() {
         const c = ultimi?.calore || {};
         numeri([
             [misura('energia', s0.adesso), 'oggi finora'],
-            [misura('energia', s0.massimo), d.periodo === '7g' ? 'giorno migliore' + quando(s0.massimo_t) : 'massimo'],
+            [misura('energia', s0.massimo), d.periodo === '7g' && !manca(s0.massimo_t) ? 'giorno migliore, ' + giorno(s0.massimo_t) : 'massimo'],
             [manca(c.settimana_kwh) ? '--' : nf0.format(c.settimana_kwh) + ' kWh', 'questa settimana'],
             [manca(c.totale_kwh) ? '--' : nf1.format(c.totale_kwh / 1000) + ' MWh', 'in tutto'],
         ]);
