@@ -1,0 +1,90 @@
+# Il progetto sul server di casa (192.168.1.36), come app di CasaOS: l'icona
+# "Casa solare" sulla home apre la pagina sulla porta 5000.
+#
+# Tre servizi, gli stessi che sul Raspberry erano tre unit di systemd:
+#   regolatore     solar_webinterface.py: ricarica dell'auto, protezione del
+#                  contatore, pagine web su :5000, bot Telegram, ponte MQTT
+#   emporia        emporia.py: i circuiti di casa dal cloud Emporia
+#   riscaldamento  riscaldamento.py: la cisterna solare dalla centralina RESOL
+#
+# Codice e file di stato sono la cartella del progetto, montata allo stesso
+# percorso: l'immagine (Dockerfile qui accanto) contiene solo Python e le
+# librerie. I segreti stanno nel .env del progetto, che i programmi leggono da
+# soli: MAI in environment o env_file, finirebbero in "docker inspect" e da li'
+# nei backup del server.
+#
+# Comandi (dalla cartella server/ del progetto sul server, vedi il README):
+#   docker compose up -d              avvia, o ricrea cio' che e' cambiato
+#   docker compose restart regolatore dopo un deploy (prima: auto in carica?)
+#   docker compose build              solo se cambiano requirements o Dockerfile
+#   docker compose logs -f regolatore
+# CasaOS la mostra da solo (legge x-casaos qui sotto): non modificarla ne'
+# disinstallarla dal pannello, si gestisce da questo file.
+
+name: solare
+
+x-comune: &comune
+  image: solare-python:3.13
+  build: .
+  network_mode: host            # il multicast del sensore OWL e la porta 5000
+  user: "1000:1000"             # tressilloide: i file di stato restano suoi
+  init: true                    # SIGTERM arriva ai programmi, che salvano ed escono
+  restart: unless-stopped
+  working_dir: /home/tressilloide/solar/regolatore-potenza-carica
+  volumes:
+    - /home/tressilloide/solar/regolatore-potenza-carica:/home/tressilloide/solar/regolatore-potenza-carica
+  environment:
+    TZ: Europe/Rome
+  logging:
+    driver: journald            # journalctl -t solare-regolatore, o docker logs
+    options:
+      tag: "{{.Name}}"
+
+services:
+  regolatore:
+    <<: *comune
+    container_name: solare-regolatore
+    command: ["/opt/venv/bin/python", "solar_webinterface.py"]
+    stop_grace_period: 30s
+    mem_limit: 600m
+    cpu_shares: 2048            # prima degli altri container quando la CPU e' piena
+
+  emporia:
+    <<: *comune
+    container_name: solare-emporia
+    command: ["/opt/venv-emporia/bin/python", "emporia.py"]
+    mem_limit: 200m
+    cpu_shares: 256
+
+  riscaldamento:
+    <<: *comune
+    container_name: solare-riscaldamento
+    command: ["/opt/venv-riscaldamento/bin/python", "riscaldamento.py"]
+    stop_grace_period: 30s
+    mem_limit: 150m
+    cpu_shares: 256
+
+x-casaos:
+  main: regolatore
+  architectures: [amd64]
+  author: self
+  developer: Tressilloide
+  category: self
+  is_uncontrolled: true         # niente aggiornamenti dallo store: l'immagine e' nostra
+  scheme: http
+  hostname: ""                  # l'indirizzo con cui si e' aperto CasaOS (LAN o Tailscale)
+  port_map: "5000"
+  index: /
+  title:
+    custom: Casa solare
+    en_us: Casa solare
+    it_it: Casa solare
+  tagline:
+    en_us: Ricarica dell'auto col sole, circuiti di casa e riscaldamento solare
+    it_it: Ricarica dell'auto col sole, circuiti di casa e riscaldamento solare
+  description:
+    en_us: Il regolatore della colonnina, Emporia e la cisterna solare (progetto regolatore-potenza-carica).
+    it_it: Il regolatore della colonnina, Emporia e la cisterna solare (progetto regolatore-potenza-carica).
+  # web/icona.svg del progetto, dentro l'indirizzo: si vede anche a servizio
+  # spento e anche via Tailscale
+  icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj4KICA8cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgcng9IjExMiIgZmlsbD0iIzEyMjMzZiIvPgogIDxjaXJjbGUgY3g9IjI1NiIgY3k9IjIxNCIgcj0iNzQiIGZpbGw9IiNmYWIyMTkiLz4KICA8ZyBzdHJva2U9IiNmYWIyMTkiIHN0cm9rZS13aWR0aD0iMzAiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+CiAgICA8cGF0aCBkPSJNMjU2IDY2djQwTTEwNiAyMTRoNDBNMzY2IDIxNGg0ME0xNTAgMTA4bDI4IDI4TTM2MiAxMDhsLTI4IDI4Ii8+CiAgPC9nPgogIDxwYXRoIGQ9Ik05NiAzNTZoMzIwbC0zNCA5NkgxMzB6IiBmaWxsPSIjMWJhZjdhIi8+CiAgPHBhdGggZD0iTTI3OCAzMDBsLTY0IDkyaDQ2bC0yMiA2OCA3MC05OGgtNDh6IiBmaWxsPSIjZmNmY2ZiIi8+Cjwvc3ZnPgo="

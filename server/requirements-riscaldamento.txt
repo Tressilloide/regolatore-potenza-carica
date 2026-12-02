@@ -1,0 +1,3 @@
+# Librerie di riscaldamento.py, alle versioni che giravano sul Raspberry
+# (pip freeze del 2/12/2026). Le installa il Dockerfile qui accanto.
+paho-mqtt==2.1.0

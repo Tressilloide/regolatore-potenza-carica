@@ -1,0 +1,22 @@
+# Librerie di emporia.py, alle versioni che giravano sul Raspberry
+# (pip freeze del 2/12/2026). Le installa il Dockerfile qui accanto.
+boto3==1.44.13
+botocore==1.44.13
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==50.0.2
+envs==1.4
+idna==3.20
+jmespath==1.1.0
+paho-mqtt==2.1.0
+pycognito==2024.5.1
+pycparser==3.12
+pyemvue==0.18.9
+PyJWT==2.15.1
+python-dateutil==2.9.0.post0
+requests==2.34.2
+s3transfer==0.19.3
+six==1.17.0
+typing_extensions==4.16.0
+urllib3==2.8.0
