@@ -83,6 +83,11 @@ Piccole modifiche, da fare e provare con calma mentre tutto gira ancora sul Pi:
    prende `409 Conflict`). La modalità di prova sopra lo evita; al passaggio
    vero si ferma prima il Pi.
 5. **MQTT_HOST** sul server: `127.0.0.1` (Mosquitto è in Docker sulla 1883).
+6. **La sessione in corso** vive solo in memoria: un riavvio durante una
+   carica la spezza (2/12/2026: la carica è continuata, ma i ~17 kWh del
+   mattino sono rimasti solo nei contatori del giorno). Salvarla in
+   `stato_energia.json` e riprenderla all'avvio rende innocui anche i riavvii
+   del server, che saranno più frequenti di quelli del Pi.
 
 Gli `unique_id` dei sensori di Home Assistant non cambiano: i dispositivi
 Colonnina, Emporia e Riscaldamento solare restano gli stessi, con il loro

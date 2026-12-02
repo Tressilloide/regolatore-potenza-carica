@@ -1137,7 +1137,11 @@ Dopo un riavvio:
 
 - la carica in corso continua;
 - il limite kWh resta com'è sulla colonnina;
-- modalità e obiettivo ripartono da dove erano.
+- modalità e obiettivo ripartono da dove erano;
+- ma la **sessione** in corso riparte da zero, perché vive solo in memoria.
+  I kWh di prima restano nei contatori del giorno, non nella riga della
+  sessione. Visto il 2/12/2026: riavvio alle 11:40 con l'auto a 10,8 kW, la
+  carica è continuata, i ~17 kWh dalle 10:29 non hanno una sessione loro.
 
 Comandi utili sul Pi (altri in `comandi.txt`):
 
