@@ -1,6 +1,6 @@
 /* Riscaldamento solare - la cisterna in garage e la centralina RESOL.
    I dati li legge dalla centralina un servizio a parte (riscaldamento.py), che
-   li scrive in un file; il Raspberry lo serve com'e' su /api/riscaldamento. Qui
+   li scrive in un file; il regolatore lo serve com'e' su /api/riscaldamento. Qui
    si disegna soltanto. La centralina si legge una volta al minuto. Toccando una
    sonda (nello schema, nell'elenco o in un riquadro) si apre il suo grafico,
    da /api/riscaldamento/storia. Chart.js e' un <script defer>: e' gia'
@@ -105,9 +105,9 @@ function coloreAcqua(t, col) {
 /* ---------- avvisi ---------- */
 function mostraAvvisi(d) {
     const av = [];
-    if (!d) av.push(['errore', 'Il Raspberry non risponde.', 'I numeri sono gli ultimi ricevuti.']);
+    if (!d) av.push(['errore', 'Il server non risponde.', 'I numeri sono gli ultimi ricevuti.']);
     else if (!d.attivo) av.push(['avviso', 'Nessun dato dalla centralina.',
-        'Il servizio riscaldamento non ha ancora scritto niente: sul Pi, systemctl status riscaldamento.']);
+        'Il servizio riscaldamento non ha ancora scritto niente: sul server, docker logs solare-riscaldamento.']);
     else {
         if (d.errore) av.push(['errore', 'Il datalogger RESOL non risponde.',
             d.errore + (d.errore_dal ? ' (dalle ' + ora(d.errore_dal) + ')' : '')]);
@@ -402,7 +402,7 @@ async function caricaStoria() {
     if (n !== richiesta) return;                // nel frattempo e' cambiata sonda o periodo
     $('g_area').classList.remove('carica');
     if (!d || !d.success) {
-        testo('g_nota', 'Il Raspberry non risponde: riprovo fra un minuto.');
+        testo('g_nota', 'Il server non risponde: riprovo fra un minuto.');
         return;
     }
     storia = d;

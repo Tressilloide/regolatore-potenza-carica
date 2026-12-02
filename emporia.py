@@ -398,7 +398,7 @@ def discovery(dati):
         componenti[chiave + '_kwh'] = sensore(chiave + '_kwh', nome + ' oggi', True)
     return {
         'dev': {'ids': [NODO], 'name': 'Emporia', 'mf': 'Emporia Energy',
-                'mdl': 'Vue 2, 16 circuiti (dal cloud, via il Raspberry)'},
+                'mdl': 'Vue 2, 16 circuiti (dal cloud)'},
         'o': {'name': 'regolatore-potenza-carica'},
         'state_topic': T_STATO,
         'availability_topic': T_ONLINE,
@@ -426,7 +426,7 @@ class Pubblicatore:
             log('paho-mqtt non installato in venv-emporia: niente dati verso Home Assistant.')
             return
         self.host = host
-        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='emporia-pi')
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f'emporia-{socket.gethostname()}')
         if env.get('MQTT_USER'):
             c.username_pw_set(env['MQTT_USER'], env.get('MQTT_PASSWORD'))
         c.will_set(T_ONLINE, 'offline', qos=1, retain=True)

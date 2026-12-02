@@ -1,6 +1,6 @@
 /* Circuiti di casa - i 16 sensori Emporia sul quadro.
    I dati li prende dal cloud Emporia un servizio a parte (emporia.py), che
-   li scrive in un file; il Raspberry lo serve com'e' su /api/emporia. Qui si
+   li scrive in un file; il regolatore lo serve com'e' su /api/emporia. Qui si
    disegna soltanto. Emporia aggiorna ogni minuto: chiedere piu' spesso non
    serve. Toccando una riga o un riquadro si apre il grafico di quel canale
    (/api/emporia/storia, dallo storico al minuto che tiene emporia.py).
@@ -90,9 +90,9 @@ document.querySelectorAll('#filtri_ordine button').forEach(b => b.addEventListen
 /* ---------- avvisi ---------- */
 function mostraAvvisi(d) {
     const av = [];
-    if (!d) av.push(['errore', 'Il Raspberry non risponde.', 'I numeri sono gli ultimi ricevuti.']);
+    if (!d) av.push(['errore', 'Il server non risponde.', 'I numeri sono gli ultimi ricevuti.']);
     else if (!d.attivo) av.push(['avviso', 'Nessun dato da Emporia.',
-        'Il servizio emporia non ha ancora scritto niente: sul Pi, systemctl status emporia.']);
+        'Il servizio emporia non ha ancora scritto niente: sul server, docker logs solare-emporia.']);
     else {
         if (d.errore) av.push(['errore', 'Emporia non risponde.',
             d.errore + (d.errore_dal ? ' (dalle ' + ora(d.errore_dal) + ')' : '')]);
@@ -291,7 +291,7 @@ async function caricaStoria() {
     if (n !== richiesta) return;                // nel frattempo e' cambiato canale o periodo
     $('g_area').classList.remove('carica');
     if (!d || !d.success) {
-        testo('g_nota', 'Il Raspberry non risponde: riprovo fra un minuto.');
+        testo('g_nota', 'Il server non risponde: riprovo fra un minuto.');
         return;
     }
     storia = d;

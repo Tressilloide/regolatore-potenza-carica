@@ -1,5 +1,5 @@
 /* Casa solare - logica della pagina.
-   Chiede lo stato al Raspberry ogni 2 s (/api/data, in versione leggera),
+   Chiede lo stato al regolatore ogni 2 s (/api/data, in versione leggera),
    aggiorna numeri, comandi e grafici, e passa i dati alla scena 3D
    (scena3d.js), che e' facoltativa: se WebGL manca o qualcosa va storto la
    pagina funziona lo stesso con quattro riquadri al posto della scena. */
@@ -95,7 +95,7 @@ async function invia(url, corpo) {
         const dati = await r.json().catch(() => ({}));
         return { ok: r.ok && dati.success !== false, dati };
     } catch (e) {
-        return { ok: false, dati: { messaggio: 'Errore di rete: il Raspberry non risponde.' } };
+        return { ok: false, dati: { messaggio: 'Errore di rete: il server non risponde.' } };
     }
 }
 
@@ -186,7 +186,7 @@ function mostraTestata(s) {
 function mostraAvvisi(d) {
     const av = [];
     if (!d) {
-        av.push(['errore', 'Il Raspberry non risponde.', 'I numeri qui sotto sono gli ultimi ricevuti.']);
+        av.push(['errore', 'Il server non risponde.', 'I numeri qui sotto sono gli ultimi ricevuti.']);
     } else {
         const s = d.status;
         if (!s.sensore_online) av.push(['errore', 'Nessun dato dal sensore.', 'La potenza resta all’ultimo valore deciso.']);
@@ -702,7 +702,7 @@ function mostraPrevisione(pv) {
 
 /* Prelevabile: il cursore e il campo numerico mostrano lo stesso valore, e
    il comando parte quando si rilascia il cursore o si conferma il numero.
-   Mentre lo si tocca, il valore che arriva dal Pi non lo sovrascrive. */
+   Mentre lo si tocca, il valore che arriva dal regolatore non lo sovrascrive. */
 const prel = $('prelevabile'), prelNum = $('prelevabile_num');
 let prelInModifica = false;
 
@@ -1226,7 +1226,7 @@ caricaPrevisione();
 avviaScena();
 addEventListener('resize', misuraEtichette);
 
-/* A pagina nascosta non si interroga il Raspberry: al ritorno si riparte subito */
+/* A pagina nascosta non si interroga il regolatore: al ritorno si riparte subito */
 let timer = [];
 function avviaTimer() {
     fermaTimer();

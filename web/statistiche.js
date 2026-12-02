@@ -1,6 +1,6 @@
 /* Statistiche - pagina di lungo periodo della casa solare.
    Una sola richiesta per periodo (/api/statistiche): i conti li fa il
-   Raspberry (statistiche.py), qui si disegna soltanto.
+   regolatore (statistiche.py), qui si disegna soltanto.
    Chart.js e' caricato come script classico (window.Chart). */
 
 const $ = id => document.getElementById(id);
@@ -278,7 +278,7 @@ async function carica() {
         disegna();
     } catch (e) {
         if (numero !== richiesta) return;
-        avviso('Statistiche non disponibili', e.message || 'Il Raspberry non risponde.');
+        avviso('Statistiche non disponibili', e.message || 'Il server non risponde.');
         $('periodo_testo').textContent = '';
     }
 }

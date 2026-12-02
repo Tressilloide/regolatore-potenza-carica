@@ -217,6 +217,10 @@ ponte_mqtt_instance = None
 load_dotenv()
 API_KEY = os.getenv('API_KEY')
 CHAT_ID = os.getenv('CHAT_ID')
+# L'indirizzo del computer su cui gira il regolatore: e' li' che ci si iscrive al
+# multicast del sensore OWL. Sul server OWL_INTERFACCIA=192.168.1.36 nel .env;
+# senza, resta quello del Raspberry (per tornare indietro senza toccare nulla).
+CONFIG['IFACE'] = (os.getenv('OWL_INTERFACCIA') or '').strip() or CONFIG['IFACE']
 
 # Configurazione logging base
 logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(message)s', datefmt='%H:%M:%S')
@@ -496,7 +500,7 @@ def testo_riscaldamento(dati, adesso=None):
         if (dati or {}).get('errore'):
             return "⚠️ *Il datalogger RESOL non risponde*: " + esc(dati['errore'])
         return ("📭 Nessun dato dalla centralina RESOL: il servizio riscaldamento non ha ancora scritto "
-                "niente (sul Pi: systemctl status riscaldamento).")
+                "niente (sul server: docker logs solare-riscaldamento).")
     v = lambda k: (sonde.get(k) or {}).get('valore')
     gradi = lambda x: '--' if x is None else f"{x:.1f}".replace('.', ',')
     misura = dati.get('misura') or dati.get('aggiornato')
@@ -1228,7 +1232,7 @@ def testo_emporia(dati, ordine='adesso', adesso=None):
         if dati.get('errore') if dati else False:
             return "⚠️ *Emporia non risponde*: " + esc(dati['errore'])
         return ("📭 Nessun dato da Emporia: il servizio emporia non ha ancora scritto niente "
-                "(sul Pi: systemctl status emporia).")
+                "(sul server: docker logs solare-emporia).")
 
     def w(v):
         if v is None:

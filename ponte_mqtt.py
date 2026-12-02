@@ -1,6 +1,10 @@
-"""Pubblica i dati della ricarica (e del fotovoltaico visto dal Pi) su MQTT,
-per Home Assistant e per l'archivio al minuto sul server di casa
+"""Pubblica i dati della ricarica (e del fotovoltaico visto dal regolatore) su
+MQTT, per Home Assistant e per l'archivio al minuto sul server di casa
 (192.168.1.36).
+
+Il "pi" negli argomenti e in colonnina_pi viene da quando il regolatore girava
+sul Raspberry: dal 2/12/2026 gira sul server, ma i nomi restano questi perche'
+Home Assistant e l'archivio li conoscono cosi'.
 
 Topic, tutti con QoS 1:
   solare/pi/online    'online' / 'offline' (retained, Last Will)
@@ -18,8 +22,8 @@ Topic, tutti con QoS 1:
 
 In Home Assistant vanno solo i dati della ricarica: sole e rete li pubblica il
 demone owl-fotovoltaico sul server, che ascolta lo stesso sensore OWL e cosi'
-la dashboard Energia funziona anche a Pi spento. Nel JSON al minuto restano
-anche sole e rete come li vede il Pi, per l'archivio.
+la dashboard Energia funziona anche a regolatore spento. Nel JSON al minuto
+restano anche sole e rete come li vede il regolatore, per l'archivio.
 
 Con QoS 1 paho tiene in RAM i messaggi finche' il broker non risponde (fino a
 CODA_MAX, una settimana di minuti) e li consegna alla riconnessione: un
@@ -29,6 +33,7 @@ Configurazione nel .env: MQTT_HOST, MQTT_PORT (1883), MQTT_USER, MQTT_PASSWORD.
 Senza MQTT_HOST, o senza paho-mqtt, il modulo non fa nulla.
 """
 import json
+import socket
 
 try:
     import paho.mqtt.client as mqtt
@@ -159,7 +164,7 @@ class PonteMQTT:
                 log("[MQTT] paho-mqtt non installato: niente dati verso Home Assistant")
             return
         self.host = host
-        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='solare-pi')
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f'solare-{socket.gethostname()}')
         if utente:
             c.username_pw_set(utente, password)
         c.will_set(T_ONLINE, 'offline', qos=1, retain=True)
@@ -195,7 +200,7 @@ class PonteMQTT:
         componenti['preset'] = dict(SENSORI['preset'], options=list(self._nomi_preset) or ['-'])
         configurazione = {
             'dev': {'ids': [NODO], 'name': 'Colonnina', 'mf': 'regolatore-potenza-carica',
-                    'mdl': 'Raspberry Pi e colonnina EVR'},
+                    'mdl': 'Colonnina EVR'},
             'o': {'name': 'regolatore-potenza-carica'},
             'state_topic': T_STATO,
             'availability_topic': T_ONLINE,
