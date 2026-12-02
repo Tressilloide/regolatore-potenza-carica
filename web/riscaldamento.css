@@ -90,7 +90,12 @@
 .g-legenda li { display: flex; align-items: center; gap: 6px; }
 .g-legenda i { width: 14px; height: 3px; border-radius: 2px; }
 .g-legenda b { color: var(--testo); font-weight: 600; font-variant-numeric: tabular-nums; }
-#g_periodi { flex-wrap: wrap; }
+#g_periodi { flex-wrap: wrap; border-radius: 18px; }
+/* sfogliare il passato: < il periodo > e "Torna a oggi" */
+.g-sfoglia { display: flex; align-items: center; gap: 8px; margin-top: -4px; }
+.g-sfoglia[hidden] { display: none; }
+#g_quando { min-width: 0; font-size: .86rem; font-weight: 560; color: var(--testo); text-align: center; }
+.g-sfoglia .g-oggi { margin-left: auto; padding: 5px 11px; border-radius: 999px; font-size: .78rem; }
 /* nomi e valori piu' lunghi che in /circuiti */
 #gruppi .circuiti .riga { grid-template-columns: minmax(0, 15em) minmax(0, 1fr) 8em; }
 @media (max-width: 520px) { #gruppi .circuiti .riga { grid-template-columns: minmax(0, 1fr) auto; } }

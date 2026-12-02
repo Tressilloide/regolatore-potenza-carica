@@ -651,7 +651,7 @@ percorso che aveva sul Pi), montata nei container:
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
 | `emporia_storia/` | Lo storico al minuto di ogni canale, oggi e ieri, un file al giorno (4.16) |
 | `riscaldamento.json` | Le ultime misure della cisterna solare, scritte da `riscaldamento.py` ogni minuto (4.17) |
-| `riscaldamento_storia/` | Lo storico al minuto delle sonde, 8 giorni, un file al giorno (4.17) |
+| `riscaldamento_storia/` | Lo storico delle sonde, un file al giorno, per sempre: al minuto dal 2/12/2026, ogni 5 minuti prima (copiato dal DL2, dal 10/7/2024); i riassunti dei giorni in `riassunti/` (4.17) |
 
 Gli ambienti Python non stanno nella cartella ma nell'immagine Docker
 `solare-python:3.13`: `/opt/venv` (regolatore), `/opt/venv-emporia`,
@@ -896,11 +896,30 @@ ricarica:
 - Legge il DL2 ogni minuto, al secondo 40, e scrive `riscaldamento.json`
   (scrittura atomica). Se il DL2 non risponde, riprova dopo 1, 2, 4... fino a
   15 minuti e lo scrive nel file.
-- **Storico:** una riga al minuto in `riscaldamento_storia/AAAA-MM-GG.jsonl`,
-  8 giorni (~300 byte al minuto). All'avvio e dopo un'interruzione riempie i
-  buchi con lo storico del DL2, **un giorno per giro**: le letture in
-  diretta non si fermano più di un paio di minuti. Al primo avvio servono
-  ~10 minuti per avere tutti gli 8 giorni.
+- **Storico:** una riga al minuto in `riscaldamento_storia/AAAA-MM-GG.jsonl`
+  (~300 byte al minuto, ~100 MB l'anno), **per sempre** dal 2/12/2026. All'avvio
+  e dopo un'interruzione riempie i buchi degli ultimi 8 giorni con lo storico
+  del DL2, **un giorno per giro**: le letture in diretta non si fermano più
+  di un paio di minuti.
+- **Storico vecchio del DL2.** Il DL2 registra da sé un punto ogni 5 minuti e
+  lo tiene dal **10/7/2024** (quando è stato montato). Un thread a parte lo
+  copia nei file dello storico, dal giorno più recente all'indietro, uno per
+  volta (~85 s) con 20 s di pausa: la prima volta, dal 2/12/2026 sera, ~875
+  giorni in poco più di un giorno. Le letture in diretta intanto continuano
+  (il DL2 risponde a tutte e due). Riparte da dove era dopo un riavvio; in
+  `riscaldamento_storia/storico_vecchio.json` i giorni che il DL2 non ha e,
+  finita la copia, il primo giorno che ha. Poi ricontrolla ogni 6 ore (dopo
+  un'interruzione di più di 8 giorni ricopia quelli che mancano).
+- **Cambio d'ora.** Per il DL2 un giorno sono 24 ore dalla mezzanotte: il
+  29/3 arriva con la prima ora del 30 (che va nel file del 30), e il giorno
+  del ritorno all'ora solare ripete le 2:00-2:59 (la seconda volta è ora
+  solare) e non ha le 23:00-23:59, che nello storico copiato mancano.
+- **Riassunti dei giorni** in `riscaldamento_storia/riassunti/AAAA-MM.json`,
+  uno al mese: per ogni sonda le medie di ogni ora, media, minimo e massimo
+  del giorno (con l'ora), per pompe e valvola la parte del giorno in cui
+  erano accese, del calore il totale del giorno. Ogni 10 minuti si rifanno i
+  giorni il cui file è cambiato (oggi compreso). Servono ai grafici lunghi: il
+  regolatore legge questi, mai anni di storico al minuto.
 - Il regolatore legge solo i file: `riscaldamento.json` per la pagina e per
   Telegram, lo storico per i grafici. Se la centralina o il servizio si
   fermano, la ricarica non se ne accorge.
@@ -917,10 +936,22 @@ ricarica:
   circuito gira.
 - Sotto, l'elenco di sonde, pompe e valvole a gruppi.
 - Toccando una sonda, una pompa o un riquadro si apre il grafico: 1 ora, 6
-  ore, oggi (medie di 5 minuti) o 7 giorni (medie di mezz'ora), con adesso,
-  media, minimo e massimo. Per le pompe: quanto tempo sono state accese. Il
-  riquadro della cisterna apre tutte le sue sonde insieme, dall'alto (colore
-  scuro) al fondo (chiaro).
+  ore, un giorno (medie di 5 minuti), 7 giorni (medie di mezz'ora), 30 giorni
+  (medie di un'ora), un anno o tutto lo storico (la media di ogni giorno; per
+  una temperatura o la pressione con una fascia dal minimo al massimo del
+  giorno), con adesso, media, minimo e massimo. Per le pompe: quanto tempo
+  sono state accese (nell'anno: che parte di ogni giorno). Il calore dai
+  pannelli in 30 giorni, anno e tutto è a colonne, il totale di ogni giorno,
+  col giorno migliore. Il riquadro della cisterna apre tutte le sue sonde
+  insieme, dall'alto (colore scuro) al fondo (chiaro).
+- **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e anno le frecce
+  ‹ › portano indietro e avanti di un periodo, fino al 10/7/2024; "Torna a
+  oggi" riporta al presente. Le API: `/api/riscaldamento/storia?sensore=t6&periodo=anno&fine=2025-12-31`
+  (`periodo` 1h, 6h, oggi, 7g, 30g, anno, tutto; `fine` l'ultimo giorno).
+- Nello schema, la valvola a tre vie R2 sceglie da dove il ritorno ai
+  pannelli esce dalla cisterna: **con R2 chiusa il ramo basso è grigio, con
+  R2 aperta quello alto** (e senza flusso); senza dato restano blu tutti e
+  due.
 
 **Verso Home Assistant** con una connessione MQTT sua (client
 `riscaldamento-<nome del computer>`, stesso utente del `.env`):
@@ -942,7 +973,7 @@ ricarica:
 - in alto lo schema dell'impianto, lo stesso della pagina, con la card
   `custom:riscaldamento-schema-card` (sorgente in
   `homeassistant/riscaldamento/`, installata in `/config/www/riscaldamento/`,
-  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.1.0`). Trova
+  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.2.0`). Trova
   da sola le entità dalla sigla; un tocco su una sonda apre il suo dettaglio
   di HA, col grafico. Sotto c'è il collegamento alla pagina: con
   `pagina: ":5000/riscaldamento"` la card lo costruisce sull'indirizzo da cui

@@ -194,8 +194,22 @@
         <div class="filtri" id="g_periodi" role="group" aria-label="Periodo del grafico">
             <button type="button" data-p="1h">1 ora</button>
             <button type="button" data-p="6h">6 ore</button>
-            <button type="button" data-p="oggi">Oggi</button>
+            <button type="button" data-p="oggi">Giorno</button>
             <button type="button" data-p="7g">7 giorni</button>
+            <button type="button" data-p="30g">30 giorni</button>
+            <button type="button" data-p="anno">Anno</button>
+            <button type="button" data-p="tutto">Tutto</button>
+        </div>
+        <!-- giorno, 7 e 30 giorni, anno: si sfoglia il passato, all'indietro fino al 10/7/2024 -->
+        <div class="g-sfoglia" id="g_sfoglia" role="group" aria-label="Sfoglia il periodo" hidden>
+            <button type="button" class="b-icona" id="g_prima" aria-label="Periodo prima" title="Prima">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <span id="g_quando" aria-live="polite">--</span>
+            <button type="button" class="b-icona" id="g_dopo" aria-label="Periodo dopo" title="Dopo">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button type="button" class="b-secondario g-oggi" id="g_oggi" hidden>Torna a oggi</button>
         </div>
         <div class="riquadri riquadri-4 g-numeri">
             <div class="riquadro"><b id="g_n1">--</b><span id="g_n1_cosa">adesso</span></div>

@@ -1960,6 +1960,84 @@ class TestServizio(unittest.TestCase):
         for pezzo in ('id="schema"', 'id="dialogo"', 'data-sensore="cisterna"', 'riscaldamento.js'):
             self.assertIn(pezzo, pagina)
 
+    def test_riscaldamento_periodi_lunghi_e_passato(self):
+        cartella = os.path.join(self.cartella.name, 'riscaldamento_storia')
+        os.makedirs(cartella)
+        adesso = time.mktime((2026, 12, 2, 12, 0, 30, 0, 0, -1))
+        mezzanotte = lambda j: int(riscaldamento.mezzanotte(adesso, j - 40))     # j = 0: il 23/10, 40: oggi
+        # 41 giorni come dal DL2, dalle 10 alle 12 ogni 5 minuti; il 22/11 (j = 30) manca
+        for j in range(41):
+            if j == 30:
+                continue
+            with open(os.path.join(cartella, riscaldamento.giorno_di(mezzanotte(j)) + '.jsonl'), 'w') as f:
+                for i in range(24):
+                    v = {'t6': 50.0 + j + i // 12, 'r1': 100 if i % 2 else 0, 'calore': (i + 1) * j / 100}
+                    f.write(json.dumps({'t': mezzanotte(j) + 36000 + 300 * i, 'v': v}) + '\n')
+        with mock.patch.object(riscaldamento, 'log'):
+            riscaldamento.aggiorna_riassunti(cartella, adesso)
+        sonda = lambda k, g, tipo, unita: {'chiave': k, 'nome': 'Sonda ' + k, 'sigla': k.upper(), 'gruppo': g,
+                                           'tipo': tipo, 'unita': unita, 'stato': 'ok', 'valore': 90.5}
+        dati = {'sensori': [sonda('t6', 'cisterna', 'temperatura', '°C'), sonda('r1', 'solare', 'rele', '%')],
+                'calore': {'oggi_kwh': 9.6}}
+        client = sw.app.test_client()
+        with mock.patch.object(sw, 'DIR_RISCALDAMENTO_STORIA', cartella):
+            sw._riassunti.clear()
+            # 30 giorni: le medie di ogni ora, dai riassunti
+            d = sw.storia_riscaldamento('t6', '30g', dati, adesso)
+            self.assertEqual((d['passo'], d['inizio'], d['fine']), (3600, mezzanotte(11), mezzanotte(41)))
+            punti = d['serie'][0]['punti']
+            self.assertEqual(punti[:3], [[mezzanotte(11) + 36000, 61.0], [mezzanotte(11) + 39600, 62.0],
+                                         [mezzanotte(11) + 39601, None]])
+            self.assertEqual(len(punti), 29 * 2 + 28)       # un buco fra un giorno e l'altro
+            self.assertEqual((d['mancano_giorni'], d['primo_giorno'], d['passato'], d['copia_in_corso']),
+                             (1, '2026-10-23', False, True))
+            s = d['serie'][0]['statistiche']
+            self.assertEqual((s['adesso'], s['media'], s['minimo'], s['minimo_t'], s['massimo'], s['massimo_t']),
+                             (90.5, round(50.5 + 735 / 29, 1), 61.0, mezzanotte(11) + 36000, 91.0, mezzanotte(40) + 39600))
+            # un anno: un punto al giorno, con minimo e massimo; dal primo giorno dello storico con tutto
+            a = sw.storia_riscaldamento('t6', 'anno', dati, adesso)
+            self.assertEqual((a['passo'], a['inizio'], a['mancano_giorni']),
+                             (86400, int(riscaldamento.mezzanotte(adesso, -364)), 325))
+            self.assertEqual(a['serie'][0]['punti'][:2], [[mezzanotte(0), 50.5], [mezzanotte(1), 51.5]])
+            self.assertIn([mezzanotte(29) + 1, None], a['serie'][0]['punti'])
+            self.assertEqual(a['serie'][0]['banda'][0], [mezzanotte(0), 50.0, 51.0])
+            t = sw.storia_riscaldamento('t6', 'tutto', dati, adesso)
+            self.assertEqual((t['inizio'], t['mancano_giorni'], len(t['serie'][0]['punti'])), (mezzanotte(0), 1, 41))
+            # il calore: il totale di ogni giorno, a colonne, anche in 30 giorni
+            c = sw.storia_riscaldamento('calore', '30g', dati, adesso)
+            self.assertEqual((c['passo'], c['serie'][0]['punti'][0]), (86400, [mezzanotte(11), 2.64]))
+            s = c['serie'][0]['statistiche']
+            self.assertAlmostEqual(s['totale'], 0.24 * 735)
+            self.assertEqual((s['massimo'], s['massimo_t'], s['minimo'], s['adesso']), (9.6, mezzanotte(40), 2.64, 9.6))
+            # pompe e valvola: che parte di ogni giorno erano accese, e per quanto (oggi fino ad adesso; il 25/10 ha 25 ore)
+            r = sw.storia_riscaldamento('r1', 'anno', dati, adesso)
+            self.assertEqual(r['serie'][0]['punti'][0], [mezzanotte(0), 50.0])
+            s = r['serie'][0]['statistiche']
+            self.assertEqual((s['acceso'], s['acceso_s']), (0.5, round(0.5 * (38 * 86400 + 25 * 3600 + adesso - mezzanotte(40)))))
+            # sfogliare il passato: un giorno, 7 giorni, un anno
+            o = sw.storia_riscaldamento('t6', 'oggi', dati, adesso, fine_giorno='2026-11-20')
+            self.assertEqual((o['passato'], o['giorno_fine'], o['inizio'], o['fine']), (True, '2026-11-20', mezzanotte(28), mezzanotte(29)))
+            self.assertEqual(o['serie'][0]['punti'][0], [mezzanotte(28) + 36000, 78.0])
+            sette = sw.storia_riscaldamento('t6', '7g', dati, adesso, fine_giorno='2026-11-20')
+            self.assertEqual((sette['inizio'], sette['fine']), (mezzanotte(22), mezzanotte(29)))
+            vecchio = sw.storia_riscaldamento('t6', 'anno', dati, adesso, fine_giorno='2026-11-20')
+            self.assertEqual((vecchio['passato'], vecchio['serie'][0]['statistiche']['adesso']), (True, None))
+            self.assertEqual(vecchio['serie'][0]['punti'][-1], [mezzanotte(28), 78.5])
+            # da oggi in poi non e' passato; 1 ora non si sfoglia
+            self.assertFalse(sw.storia_riscaldamento('t6', 'oggi', dati, adesso, fine_giorno='2026-12-05')['passato'])
+            self.assertFalse(sw.storia_riscaldamento('t6', '1h', dati, adesso, fine_giorno='2026-11-20')['passato'])
+            # finita la copia dello storico vecchio, lo si sa
+            with open(os.path.join(cartella, 'storico_vecchio.json'), 'w') as f:
+                json.dump({'vuoti': [], 'primo_giorno': '2026-10-23'}, f)
+            self.assertFalse(sw.storia_riscaldamento('t6', '30g', dati, adesso)['copia_in_corso'])
+            r = client.get('/api/riscaldamento/storia?sensore=t6&periodo=anno&fine=2026-11-20').get_json()
+            self.assertTrue(r['success'])
+            for fine in ('2026-1-5', 'domani', '2026-02-30', '../x'):
+                self.assertEqual(client.get('/api/riscaldamento/storia?sensore=t6&periodo=oggi&fine=' + fine).status_code, 400, fine)
+        pagina = client.get('/riscaldamento').get_data(as_text=True)
+        for pezzo in ('data-p="30g"', 'data-p="anno"', 'data-p="tutto"', 'id="g_sfoglia"', 'class="tubo freddo ramo-basso"'):
+            self.assertIn(pezzo, pagina)
+
 
 if __name__ == '__main__':
     unittest.main()
