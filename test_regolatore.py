@@ -962,11 +962,18 @@ class TestRiscaldamento(unittest.TestCase):
         with tempfile.TemporaryDirectory() as cartella:
             file_di = lambda giorno: os.path.join(cartella, giorno + '.jsonl')
             adesso = time.mktime((2026, 12, 2, 12, 0, 10, 0, 0, -1))
-            for giorno in ('2026-11-20', '2026-11-25'):
+            vecchio = int(time.mktime((2026, 11, 20, 12, 0, 0, 0, 0, -1)))
+            recente = int(time.mktime((2026, 11, 25, 12, 0, 0, 0, 0, -1)))
+            for giorno, t_giorno in (('2026-11-20', vecchio), ('2026-11-25', recente)):
                 with open(file_di(giorno), 'w') as f:
-                    f.write('{"t": 1, "v": {}}\n')
+                    f.write(json.dumps({'t': t_giorno, 'v': {'t1': 20.0}}) + '\n')
+            # i file restano tutti; in memoria solo i minuti degli ultimi 8 giorni
             s = riscaldamento.Storia(cartella, adesso=adesso)
-            self.assertFalse(os.path.exists(file_di('2026-11-20')))     # tiene 8 giorni
+            self.assertTrue(os.path.exists(file_di('2026-11-20')))
+            self.assertEqual(s.minuti, {recente})
+            avanti = riscaldamento.Storia(cartella, adesso=adesso)
+            avanti.scorri(adesso + 3 * 86400)            # il 5/12 anche il 25/11 esce dalla memoria
+            self.assertEqual(avanti.minuti, set())
             self.assertTrue(os.path.exists(file_di('2026-11-25')))
             giorni = s.giorni_con_buchi(adesso)
             self.assertEqual(giorni[0], '2026-12-02')
@@ -987,6 +994,144 @@ class TestRiscaldamento(unittest.TestCase):
             self.assertEqual(riscaldamento.recupera_giorno(dl2, s, nomi, '2026-12-01'), 0)   # gia' scritti
             with open(file_di('2026-12-01')) as f:
                 self.assertEqual(json.loads(f.readline()), {'t': t, 'v': {'t1': 60.5, 'calore': 1.5}})
+
+
+class TestStoricoRiscaldamento(unittest.TestCase):
+    """Lo storico vecchio del DL2, i riassunti dei giorni e il cambio d'ora
+    (in ora italiana, come il servizio)."""
+
+    def setUp(self):
+        self.tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'Europe/Rome'
+        time.tzset()
+        self.cartella = tempfile.TemporaryDirectory()
+        self.dir = self.cartella.name
+        _, _, self.nomi, _ = riscaldamento.leggi_live(live_resol({'000_2_0': 20.0}))
+        self.log = mock.patch.object(riscaldamento, 'log')
+        self.log.start()
+
+    def tearDown(self):
+        self.log.stop()
+        self.cartella.cleanup()
+        if self.tz is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = self.tz
+        time.tzset()
+
+    @staticmethod
+    def csv(righe):
+        """Un CSV del DL2 con T1, R1 e il calore di oggi (Wh): righe (quando, t1, r1, wh)."""
+        return (';DFA <= DeltaSol MX [Regler];;DFA <= DeltaSol MX [WMZ #1]\n'
+                'Date / Time;Campo 000_2_0;Campo 076_1_0;Calore 008_4_0\n'
+                + ''.join(f'{q};{t1};{r1};{wh}\n' for q, t1, r1, wh in righe))
+
+    def test_cambio_ora_nel_csv(self):
+        import datetime
+        utc = lambda *a: int(datetime.datetime(*a, tzinfo=datetime.timezone.utc).timestamp())
+        # 26/10/2025: le 2:00-2:59 due volte, prima ora legale (UTC+2) poi solare (UTC+1)
+        ore = ['01:55', '02:00', '02:55', '02:00', '02:55', '03:00']
+        punti = riscaldamento.leggi_csv(self.csv([(f'2025-10-26 {o}:00', 10.0 + i, 0, 0) for i, o in enumerate(ore)]), self.nomi)
+        self.assertEqual(sorted(punti), [utc(2025, 10, 25, 23, 55), utc(2025, 10, 26, 0, 0), utc(2025, 10, 26, 0, 55),
+                                         utc(2025, 10, 26, 1, 0), utc(2025, 10, 26, 1, 55), utc(2025, 10, 26, 2, 0)])
+        self.assertEqual([punti[t]['t1'] for t in sorted(punti)], [10.0, 11.0, 12.0, 13.0, 14.0, 15.0])
+        # 29/3/2026: dopo le 1:55 vengono le 3:00; il CSV arriva con la prima ora del 30
+        testo = self.csv([('2026-03-29 01:55:00', 5.0, 0, 0), ('2026-03-29 03:00:00', 6.0, 0, 0),
+                          ('2026-03-30 00:30:00', 7.0, 0, 0)])
+        punti = riscaldamento.leggi_csv(testo, self.nomi)
+        self.assertEqual(sorted(punti), [utc(2026, 3, 29, 0, 55), utc(2026, 3, 29, 1, 0), utc(2026, 3, 29, 22, 30)])
+        self.assertEqual(riscaldamento.scrivi_giorno(self.dir, '2026-03-29', punti), 2)      # il 30 no
+        self.assertEqual(riscaldamento.scrivi_giorno(self.dir, '2026-03-29', punti), 0)      # c'e' gia'
+        # i riassunti: 25 ore il 26/10, 23 il 29/3
+        r = riscaldamento.riassumi_giorno(os.path.join(self.dir, '2026-03-29.jsonl'), '2026-03-29')
+        self.assertEqual(r['ore']['t1'][:3], [None, 5.0, 6.0])          # alle 3:00 sono passate 2 ore
+        self.assertEqual(len(r['ore']['t1']), 23)
+        with open(os.path.join(self.dir, '2025-10-26.jsonl'), 'w') as f:
+            f.write(json.dumps({'t': utc(2025, 10, 26, 22, 30), 'v': {'t1': 9.0}}) + '\n')    # le 23:30
+        r = riscaldamento.riassumi_giorno(os.path.join(self.dir, '2025-10-26.jsonl'), '2025-10-26')
+        self.assertEqual((len(r['ore']['t1']), r['ore']['t1'][24]), (25, 9.0))
+
+    def test_copia_dello_storico_vecchio(self):
+        adesso = time.mktime((2026, 12, 2, 12, 0, 0, 0, 0, -1))      # la finestra del giro: dal 25/11
+        csv = self.csv
+
+        class FintoDL2:
+            """Dati dal 10 al 24/11, ma non il 15; prima niente."""
+            def __init__(self):
+                self.chiesti = []
+
+            def storico(self, giorno_t):
+                g = time.strftime('%Y-%m-%d', time.localtime(giorno_t))
+                self.chiesti.append(g)
+                if g < '2026-11-10' or g == '2026-11-15':
+                    return csv([])
+                return csv([(f'{g} 10:00:00', 30.0, 100, 1000), (f'{g} 10:05:00', 31.0, 0, 1200)])
+        with open(os.path.join(self.dir, '2026-11-20.jsonl'), 'w') as f:     # gia' copiato
+            f.write('{"t": 1, "v": {"t1": 1}}\n')
+        with open(os.path.join(self.dir, '2026-11-18.jsonl.tmp'), 'w') as f:  # copia interrotta
+            f.write('{"t": 1')
+        dl2, pause, dopo = FintoDL2(), [], []
+        with mock.patch.object(riscaldamento, 'VUOTI_PER_FINIRE', 3):
+            copiati = riscaldamento.copia_storico_vecchio(dl2, self.dir, self.nomi, adesso, pausa=7,
+                                                          dormi=pause.append, dopo=lambda: dopo.append(1))
+            self.assertEqual(copiati, 13)
+            self.assertEqual(dl2.chiesti[:5], ['2026-11-24', '2026-11-23', '2026-11-22', '2026-11-21', '2026-11-19'])
+            self.assertEqual(dl2.chiesti[-4:], ['2026-11-10', '2026-11-09', '2026-11-08', '2026-11-07'])
+            self.assertEqual((len(pause), set(pause), len(dopo)), (len(dl2.chiesti), {7}, len(dl2.chiesti)))
+            with open(os.path.join(self.dir, riscaldamento.FILE_COPIA)) as f:
+                self.assertEqual(json.load(f), {'vuoti': ['2026-11-07', '2026-11-08', '2026-11-09', '2026-11-15'],
+                                                'primo_giorno': '2026-11-10'})
+            self.assertFalse(os.path.exists(os.path.join(self.dir, '2026-11-18.jsonl.tmp')))
+            with open(os.path.join(self.dir, '2026-11-12.jsonl')) as f:
+                righe = [json.loads(r) for r in f]
+            self.assertEqual(righe[1], {'t': int(time.mktime((2026, 11, 12, 10, 5, 0, 0, 0, -1))),
+                                        'v': {'t1': 31.0, 'r1': 0, 'calore': 1.2}})
+            # la volta dopo non si chiede niente; un giorno che sparisce si ricopia, solo quello
+            dl2.chiesti = []
+            self.assertEqual(riscaldamento.copia_storico_vecchio(dl2, self.dir, self.nomi, adesso, dormi=pause.append), 0)
+            self.assertEqual(dl2.chiesti, [])
+            os.remove(os.path.join(self.dir, '2026-11-12.jsonl'))
+            self.assertEqual(riscaldamento.copia_storico_vecchio(dl2, self.dir, self.nomi, adesso, dormi=pause.append), 1)
+            self.assertEqual(dl2.chiesti, ['2026-11-12'])
+
+    def test_riassunti_dei_giorni(self):
+        mezzanotte = time.mktime((2026, 12, 1, 0, 0, 0, 0, 0, -1))
+        percorso = os.path.join(self.dir, '2026-12-01.jsonl')
+        with open(percorso, 'w') as f:       # dalle 10:00 alle 11:59: T1 sale di un grado all'ora, R1 meta' del tempo
+            for i in range(120):
+                v = {'t1': 20.0 + i // 60, 'r1': 100 if i % 2 else 0, 'f19': 700 + i % 2, 'calore': i / 100}
+                f.write(json.dumps({'t': int(mezzanotte + 36000 + 60 * i), 'v': v}) + '\n')
+            f.write('riga rovinata\n')
+        r = riscaldamento.riassumi_giorno(percorso, '2026-12-01')
+        self.assertEqual(r['f'], os.path.getsize(percorso))
+        self.assertEqual(len(r['ore']['t1']), 24)
+        self.assertEqual(r['ore']['t1'][9:12], [None, 20.0, 21.0])
+        self.assertEqual((r['ore']['r1'][10], r['ore']['f19'][10]), (50.0, 700))     # la portata senza decimali
+        s = r['giorno']
+        self.assertEqual(s['t1'], {'n': 120, 'm': 20.5, 'lo': 20.0, 'tlo': int(mezzanotte + 36000),
+                                   'hi': 21.0, 'thi': int(mezzanotte + 39600)})
+        self.assertEqual((s['r1']['on'], s['calore']['hi']), (0.5, 1.19))
+        self.assertNotIn('on', s['t1'])
+        # un file al mese; i giorni non cambiati non si rifanno
+        with open(os.path.join(self.dir, '2026-11-30.jsonl'), 'w') as f:
+            f.write(json.dumps({'t': int(mezzanotte - 3600), 'v': {'t1': 15.0}}) + '\n')
+        adesso = time.mktime((2026, 12, 2, 12, 0, 0, 0, 0, -1))
+        self.assertEqual(riscaldamento.aggiorna_riassunti(self.dir, adesso), 2)
+        with open(os.path.join(self.dir, 'riassunti', '2026-12.json')) as f:
+            mese = json.load(f)
+        self.assertEqual(list(mese['giorni']), ['2026-12-01'])
+        self.assertEqual((mese['giorni']['2026-12-01']['s']['t1']['m'], mese['ore']['2026-12-01']['t1'][10]), (20.5, 20.0))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'riassunti', '2026-11.json')))
+        self.assertEqual(riscaldamento.aggiorna_riassunti(self.dir, adesso), 0)
+        with open(percorso, 'a') as f:
+            f.write(json.dumps({'t': int(mezzanotte + 23 * 3600), 'v': {'t1': 30.0}}) + '\n')
+        self.assertEqual(riscaldamento.aggiorna_riassunti(self.dir, adesso), 1)
+        with open(os.path.join(self.dir, 'riassunti', '2026-12.json')) as f:
+            self.assertEqual(json.load(f)['giorni']['2026-12-01']['s']['t1']['hi'], 30.0)
+        # i giorni dopo oggi (un orologio sbagliato) no
+        with open(os.path.join(self.dir, '2026-12-09.jsonl'), 'w') as f:
+            f.write('{"t": 1, "v": {"t1": 1}}\n')
+        self.assertEqual(riscaldamento.aggiorna_riassunti(self.dir, adesso), 0)
 
 
 try:

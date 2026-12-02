@@ -9,8 +9,12 @@ casa (RESOL_URL nel .env). Questo programma, ogni minuto:
   - legge dal DL2 le misure in diretta (/dlx/download/live, JSON);
   - le scrive in riscaldamento.json, che la pagina web mostra in /riscaldamento;
   - tiene lo storico al minuto in riscaldamento_storia/, per i grafici (vedi
-    Storia); all'avvio e dopo un'interruzione riempie i buchi con lo storico
-    che il DL2 registra da se' (vedi recupera);
+    Storia), per sempre; all'avvio e dopo un'interruzione riempie i buchi
+    degli ultimi giorni con lo storico che il DL2 registra da se' (vedi
+    recupera_giorno);
+  - in un thread a parte copia lo storico vecchio del DL2, che ha un punto
+    ogni 5 minuti dal 10/7/2024, e tiene i riassunti di ogni giorno per i
+    grafici di 30 giorni, un anno e tutto (vedi StoricoVecchio);
   - le pubblica su MQTT per Home Assistant (dispositivo "Riscaldamento
     solare", con MQTT Discovery).
 
@@ -22,7 +26,10 @@ la cartella e il .env.
 
 Il DL2 e' lento (un PC del 2013): una lettura in diretta costa ~4,5 s, un
 giorno di storico al minuto un paio di minuti. Lo storico in JSON si tronca a
-64 KB, in CSV no: per questo il recupero usa il CSV.
+64 KB, in CSV no: per questo il recupero usa il CSV. Un "giorno" del CSV
+sono 24 ore dalla mezzanotte: il 29/3 arriva con la prima ora del 30, e il
+giorno del ritorno all'ora solare ripete le 2:00-2:59 e non ha le 23 (quella
+ora manca nello storico copiato dal DL2).
 
 Argomenti MQTT (QoS 1, retained):
   solare/riscaldamento/online   'online' / 'offline' (Last Will)
@@ -45,6 +52,7 @@ import os
 import signal
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -54,16 +62,24 @@ DIR_BASE = os.path.dirname(os.path.abspath(__file__))
 FILE_ENV = os.path.join(DIR_BASE, '.env')
 FILE_USCITA = os.path.join(DIR_BASE, 'riscaldamento.json')
 DIR_STORIA = os.path.join(DIR_BASE, 'riscaldamento_storia')    # un file al giorno, vedi Storia
+CARTELLA_RIASSUNTI = 'riassunti'   # in DIR_STORIA: un file al mese, vedi aggiorna_riassunti
+FILE_COPIA = 'storico_vecchio.json'   # in DIR_STORIA: a che punto e' la copia, vedi copia_storico_vecchio
 
 INTERVALLO_S = 60          # una lettura al minuto: le temperature cambiano piano
 SECONDO_DEL_GIRO = 40      # lontano dal giro di emporia (secondo 15)
 TIMEOUT_S = 30             # una lettura in diretta ne prende ~4,5
 TIMEOUT_STORICO_S = 600    # un giorno di storico al minuto: un paio di minuti
 ATTESA_MAX_S = 900         # dopo un errore si riprova a 1, 2, 4... fino a 15 minuti
-CONSERVA_GIORNI = 8        # file di storico tenuti: oggi e i 7 giorni prima
+FINESTRA_GIORNI = 8        # oggi e i 7 giorni prima: i buchi si riempiono dal DL2 nel giro
 QUANTO_DL2_S = 300         # il DL2 registra un punto ogni 5 minuti
 RECUPERO_MIN_BUCHI = 3     # un giorno con meno di 15 minuti mancanti non si riscarica
 PACCHETTO_VECCHIO_S = 300  # la centralina non parla col DL2 da 5 minuti: lo si dice
+# Lo storico vecchio del DL2 (prima della finestra), in un thread a parte
+PAUSA_COPIA_S = 20         # fra un giorno e l'altro: il DL2 intanto risponde al giro
+ATTESA_ERRORE_COPIA_S = 900
+RICOPIA_OGNI_S = 6 * 3600  # poi si ricontrolla ogni tanto (dopo una lunga interruzione)
+VUOTI_PER_FINIRE = 60      # tanti giorni vuoti di fila: lo storico del DL2 comincia dopo
+RIASSUNTI_OGNI_S = 600     # i riassunti dei giorni cambiati (oggi cresce) ogni 10 minuti
 
 # I pacchetti VBus della centralina, come li chiama il DL2
 REGOLATORE = '00_0010_7E11_0100'      # DeltaSol MX [Regler]: sonde, pompe, ora, errori
@@ -289,19 +305,22 @@ class Storia:
 
     Un file per giorno, riscaldamento_storia/AAAA-MM-GG.jsonl, con una riga
     breve aggiunta in coda ogni minuto: {"t": inizio del minuto, "v": {sonda:
-    valore}}. Sulla scheda SD si scrivono cosi' ~300 byte al minuto invece di
-    riscrivere un file intero. Si tengono gli ultimi CONSERVA_GIORNI giorni.
-    Un minuto gia' scritto non si riscrive; le righe recuperate dal DL2 possono
-    arrivare dopo quelle piu' nuove: chi legge non conta sull'ordine."""
+    valore}}: ~300 byte al minuto invece di riscrivere un file intero. I file
+    restano per sempre (~100 MB l'anno al minuto, ~20 dal DL2); in memoria
+    solo i minuti degli ultimi FINESTRA_GIORNI giorni, quelli che il giro
+    controlla e riempie. Un minuto gia' scritto non si riscrive; le righe
+    recuperate dal DL2 possono arrivare dopo quelle piu' nuove: chi legge non
+    conta sull'ordine."""
 
     def __init__(self, cartella=DIR_STORIA, adesso=None):
         self.cartella = cartella
         self.minuti = set()
         os.makedirs(cartella, exist_ok=True)
-        self.giorno = None
-        self.pulisci(time.time() if adesso is None else adesso)
+        adesso = time.time() if adesso is None else adesso
+        self.giorno = giorno_di(adesso)
+        primo = giorno_di(mezzanotte(adesso, -(FINESTRA_GIORNI - 1)))
         for nome in sorted(os.listdir(cartella)):
-            if not nome.endswith('.jsonl'):
+            if not nome.endswith('.jsonl') or nome[:-6] < primo:
                 continue
             percorso = os.path.join(cartella, nome)
             with open(percorso, 'rb') as f:
@@ -315,17 +334,14 @@ class Storia:
                 except (ValueError, KeyError, TypeError):
                     continue
 
-    def pulisci(self, adesso):
-        """Al cambio di giorno: via i file piu' vecchi di CONSERVA_GIORNI."""
+    def scorri(self, adesso):
+        """Al cambio di giorno la finestra va avanti: i minuti piu' vecchi
+        escono dalla memoria (i file restano)."""
         oggi = giorno_di(adesso)
         if oggi == self.giorno:
             return
         self.giorno = oggi
-        da_tenere = mezzanotte(adesso, -(CONSERVA_GIORNI - 1))
-        primo = giorno_di(da_tenere)
-        for nome in os.listdir(self.cartella):
-            if nome.endswith('.jsonl') and nome[:-6] < primo:
-                os.remove(os.path.join(self.cartella, nome))
+        da_tenere = mezzanotte(adesso, -(FINESTRA_GIORNI - 1))
         self.minuti = {t for t in self.minuti if t >= da_tenere}
 
     def aggiungi(self, punti):
@@ -345,9 +361,9 @@ class Storia:
     def giorni_con_buchi(self, adesso):
         """I giorni (dal piu' recente) in cui manca qualcosa: si guarda a
         tratti di 5 minuti, come registra il DL2, dalla mezzanotte di
-        CONSERVA_GIORNI - 1 giorni fa a 5 minuti fa."""
+        FINESTRA_GIORNI - 1 giorni fa a 5 minuti fa."""
         coperti = {t // QUANTO_DL2_S for t in self.minuti}
-        inizio = int(mezzanotte(adesso, -(CONSERVA_GIORNI - 1)))
+        inizio = int(mezzanotte(adesso, -(FINESTRA_GIORNI - 1)))
         fine = int(adesso // QUANTO_DL2_S * QUANTO_DL2_S - QUANTO_DL2_S)
         buchi = {}
         for t in range(inizio, fine, QUANTO_DL2_S):
@@ -357,12 +373,25 @@ class Storia:
         return sorted((g for g, n in buchi.items() if n >= RECUPERO_MIN_BUCHI), reverse=True)
 
 
+def istante_locale(st, ripetuta=False):
+    """L'epoch di un'ora locale (struct_time). Nel giorno del ritorno all'ora
+    solare le 2:00-2:59 ci sono due volte: la prima e' ancora ora legale, la
+    seconda (ripetuta) e' ora solare, un'ora dopo."""
+    legale, solare = time.mktime(st[:8] + (1,)), time.mktime(st[:8] + (0,))
+    if solare - legale == 3600:
+        a, b = time.localtime(legale), time.localtime(solare)
+        if a.tm_isdst == 1 and b.tm_isdst == 0 and a.tm_hour == b.tm_hour == st.tm_hour:
+            return int(solare if ripetuta else legale)
+    return int(time.mktime(st[:8] + (-1,)))
+
+
 def leggi_csv(testo, nomi):
     """Lo storico CSV del DL2 -> {inizio del minuto: {sonda: valore}}.
 
     Prima riga: il pacchetto di ogni colonna ("DFA <= DeltaSol MX [Regler]",
     scritto solo sulla prima colonna del gruppo); seconda: i nomi dei campi;
-    poi una riga per istante, "AAAA-MM-GG hh:mm:ss" nell'ora locale del DL2.
+    poi una riga per istante, "AAAA-MM-GG hh:mm:ss" nell'ora locale del DL2,
+    in ordine: se l'ora torna indietro e' il ritorno all'ora solare.
     nomi: {(pacchetto, campo): (gruppo, nome)}, da leggi_live."""
     righe = csv.reader(io.StringIO(testo), delimiter=';')
     try:
@@ -381,12 +410,16 @@ def leggi_csv(testo, nomi):
             da_leggere.append((chiave, tipo, i))
     _, pacchetto, campo = CALORE[0]
     i_calore = colonne.get(nomi.get((pacchetto, campo)))
-    punti = {}
+    punti, prima, ripetuta = {}, '', False
     for riga in righe:
         try:
-            t = int(time.mktime(time.strptime(riga[0], '%Y-%m-%d %H:%M:%S')) // 60 * 60)
+            st = time.strptime(riga[0], '%Y-%m-%d %H:%M:%S')
         except (ValueError, IndexError):
             continue
+        if riga[0] < prima:            # l'orologio e' tornato indietro di un'ora
+            ripetuta = True
+        prima = riga[0]
+        t = istante_locale(st, ripetuta) // 60 * 60
         valori = {}
         for chiave, tipo, i in da_leggere:
             try:
@@ -414,6 +447,224 @@ def recupera_giorno(dl2, storia, nomi, giorno):
     log(f'Storico del {giorno[8:]}/{giorno[5:7]}: dal DL2 {len(punti)} punti, {scritti} nuovi, '
         f'in {time.time() - inizio:.0f} s.')
     return scritti
+
+
+# --- Lo storico vecchio del DL2 e i riassunti dei giorni ---------------------------
+
+def scrivi_giorno(cartella, giorno, punti):
+    """Un giorno copiato dal DL2, in un file nuovo scritto tutto in una volta
+    (accanto, poi rinominato). I punti di altri giorni si lasciano: il CSV del
+    29/3 arriva con la prima ora del 30, che sta nel file del 30. Un file che
+    c'e' gia' non si tocca. Ritorna i punti scritti."""
+    percorso = os.path.join(cartella, giorno + '.jsonl')
+    righe = [json.dumps({'t': int(t), 'v': punti[t]}, separators=(',', ':')) + '\n'
+             for t in sorted(punti) if punti[t] and giorno_di(t) == giorno]
+    if not righe or os.path.exists(percorso):
+        return 0
+    tmp = percorso + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.writelines(righe)
+    os.replace(tmp, percorso)
+    return len(righe)
+
+
+def copia_storico_vecchio(dl2, cartella, nomi, adesso, pausa=PAUSA_COPIA_S, dormi=time.sleep, dopo=None):
+    """Copia dal DL2 i giorni prima della finestra del giro che non hanno
+    ancora un file: dal piu' recente all'indietro, uno per volta, con una
+    pausa in mezzo (il DL2 intanto risponde anche al giro). In FILE_COPIA
+    restano i giorni che il DL2 non ha ("vuoti", non si richiedono piu') e,
+    dopo VUOTI_PER_FINIRE giorni vuoti di fila, il primo giorno che ha: piu'
+    indietro non si va. Una copia interrotta riparte da dove era, perche' i
+    giorni con un file si saltano. dopo(): dopo ogni giorno chiesto al DL2.
+    Ritorna quanti giorni ha copiato."""
+    percorso_stato = os.path.join(cartella, FILE_COPIA)
+    try:
+        with open(percorso_stato, encoding='utf-8') as f:
+            stato = json.load(f)
+    except (OSError, ValueError):
+        stato = {}
+    if not isinstance(stato, dict):
+        stato = {}
+    vuoti = set(stato.get('vuoti') or [])
+    primo = stato.get('primo_giorno')
+    for nome in os.listdir(cartella):           # avanzi di una copia interrotta
+        if nome.endswith('.jsonl.tmp'):
+            os.remove(os.path.join(cartella, nome))
+    giorno_t = mezzanotte(adesso, -FINESTRA_GIORNI)    # il giorno prima della finestra
+    copiati = vuoti_di_fila = 0
+    while not (primo and giorno_di(giorno_t) < primo):
+        giorno = giorno_di(giorno_t)
+        if os.path.exists(os.path.join(cartella, giorno + '.jsonl')):
+            vuoti_di_fila = 0
+        elif giorno in vuoti:
+            vuoti_di_fila += 1
+        else:
+            inizio = time.time()
+            scritti = scrivi_giorno(cartella, giorno, leggi_csv(dl2.storico(giorno_t), nomi))
+            data = f'{giorno[8:]}/{giorno[5:7]}/{giorno[:4]}'
+            if scritti:
+                copiati += 1
+                vuoti_di_fila = 0
+                log(f'Storico vecchio del {data}: dal DL2 {scritti} punti in {time.time() - inizio:.0f} s.')
+            else:
+                vuoti.add(giorno)
+                vuoti_di_fila += 1
+                stato['vuoti'] = sorted(vuoti)
+                scrivi_json(percorso_stato, stato)
+                log(f'Storico vecchio del {data}: il DL2 non ha niente.')
+            if dopo:
+                dopo()
+            dormi(pausa)
+        if vuoti_di_fila >= VUOTI_PER_FINIRE and not primo:
+            primo = stato['primo_giorno'] = giorno_di(mezzanotte(giorno_t, VUOTI_PER_FINIRE))
+            scrivi_json(percorso_stato, stato)
+            log(f'Storico vecchio: il DL2 ha dati dal {primo[8:]}/{primo[5:7]}/{primo[:4]}, copiati tutti.')
+        giorno_t = mezzanotte(giorno_t, -1)
+    return copiati
+
+
+def cifre_di(chiave):
+    """Decimali dei riassunti, come le misure: il calore in kWh con 3."""
+    return 3 if chiave == 'calore' else {'t': 1, 'p': 2, 'f': 0, 'r': 1}.get(chiave[:1], 2)
+
+
+def arrotonda(valore, cifre):
+    return round(valore) if cifre == 0 else round(valore, cifre)
+
+
+def riassumi_giorno(percorso, giorno):
+    """Il riassunto di un giorno dello storico, per i grafici lunghi:
+      "f": i byte letti del file (se il file cambia, il riassunto si rifa');
+      "ore": {sonda: [media di ogni ora dalla mezzanotte, None dove manca]},
+             23 o 25 ore nei giorni del cambio d'ora;
+      "giorno": {sonda: {"n": campioni, "m": media, "lo"/"tlo": minimo e
+             quando, "hi"/"thi": massimo e quando, "on": parte del tempo in
+             cui era accesa (solo pompe e valvola)}}.
+    Il calore e' il contatore di oggi della centralina: il suo massimo e' il
+    totale del giorno."""
+    inizio = time.mktime(time.strptime(giorno, '%Y-%m-%d'))
+    n_ore = round((mezzanotte(inizio, 1) - inizio) / 3600)
+    with open(percorso, 'rb') as f:
+        letti = os.fstat(f.fileno()).st_size
+        contenuto = f.read(letti)
+    per_ora, campioni = {}, {}
+    for riga in contenuto.splitlines():
+        try:
+            d = json.loads(riga)
+            t, valori = int(d['t']), d['v']
+        except (ValueError, KeyError, TypeError):
+            continue
+        ora = (t - inizio) // 3600
+        if not isinstance(valori, dict) or not 0 <= ora < n_ore:
+            continue
+        for k, v in valori.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                per_ora.setdefault(k, {}).setdefault(int(ora), []).append(v)
+                campioni.setdefault(k, []).append((t, v))
+    ore, del_giorno = {}, {}
+    for k, cc in campioni.items():
+        c = cifre_di(k)
+        ore[k] = [arrotonda(sum(vv) / len(vv), c) if (vv := per_ora[k].get(h)) else None for h in range(n_ore)]
+        valori = [v for _, v in cc]
+        tlo, lo = min(cc, key=lambda x: x[1])
+        thi, hi = max(cc, key=lambda x: x[1])
+        s = {'n': len(valori), 'm': arrotonda(sum(valori) / len(valori), c), 'lo': lo, 'tlo': tlo, 'hi': hi, 'thi': thi}
+        if k[:1] == 'r':
+            s['on'] = round(sum(1 for v in valori if v > 0) / len(valori), 3)
+        del_giorno[k] = s
+    return {'f': letti, 'ore': ore, 'giorno': del_giorno}
+
+
+def aggiorna_riassunti(cartella, adesso):
+    """I riassunti dei giorni, per i grafici di 30 giorni, un anno e tutto:
+    in riscaldamento_storia/riassunti/AAAA-MM.json, un file al mese,
+    {"giorni": {giorno: {"f": byte, "s": riassunto["giorno"]}}, "ore":
+    {giorno: riassunto["ore"]}}. La pagina legge solo questi, cosi' il
+    regolatore non legge anni di storico al minuto. Si rifanno i giorni il
+    cui file e' cambiato: oggi cresce ogni minuto, il giro riempie i buchi,
+    la copia aggiunge i giorni vecchi. Ritorna quanti giorni ha rifatto."""
+    cartella_r = os.path.join(cartella, CARTELLA_RIASSUNTI)
+    os.makedirs(cartella_r, exist_ok=True)
+    oggi = giorno_di(adesso)
+    per_mese = {}
+    for nome in os.listdir(cartella):
+        giorno = nome[:-6]
+        if nome.endswith('.jsonl') and len(giorno) == 10 and giorno <= oggi:
+            per_mese.setdefault(giorno[:7], []).append(giorno)
+    rifatti = 0
+    for mese, giorni in sorted(per_mese.items()):
+        percorso = os.path.join(cartella_r, mese + '.json')
+        try:
+            with open(percorso, encoding='utf-8') as f:
+                dati = json.load(f)
+            giorni_r, ore_r = dati['giorni'], dati['ore']
+        except (OSError, ValueError, KeyError, TypeError):
+            giorni_r, ore_r = {}, {}
+        if not isinstance(giorni_r, dict) or not isinstance(ore_r, dict):
+            giorni_r, ore_r = {}, {}
+        cambiati = 0
+        for giorno in sorted(giorni):
+            file_giorno = os.path.join(cartella, giorno + '.jsonl')
+            try:
+                vecchio = giorni_r.get(giorno)
+                if isinstance(vecchio, dict) and vecchio.get('f') == os.path.getsize(file_giorno):
+                    continue
+                r = riassumi_giorno(file_giorno, giorno)
+            except (OSError, ValueError) as e:
+                log(f'Riassunto del {giorno}: {type(e).__name__}: {e}')
+                continue
+            giorni_r[giorno] = {'f': r['f'], 's': r['giorno']}
+            ore_r[giorno] = r['ore']
+            cambiati += 1
+        if cambiati:
+            tmp = percorso + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'giorni': giorni_r, 'ore': ore_r}, f, separators=(',', ':'), sort_keys=True)
+            os.replace(tmp, percorso)
+            rifatti += cambiati
+    return rifatti
+
+
+FINESTRA_PRONTA = threading.Event()     # il giro ha riempito i buchi degli ultimi giorni
+
+
+class StoricoVecchio(threading.Thread):
+    """In sottofondo, accanto al giro: ogni RIASSUNTI_OGNI_S i riassunti dei
+    giorni cambiati e, appena il giro ha riempito i buchi degli ultimi giorni,
+    la copia dello storico vecchio del DL2 (~85 s per giorno: la prima volta
+    ~875 giorni, una giornata intera); poi la ricontrolla ogni RICOPIA_OGNI_S.
+    Un errore si scrive e si riprova piu' tardi; il giro non aspetta mai."""
+
+    def __init__(self, dl2, cartella=DIR_STORIA):
+        super().__init__(name='storico-vecchio', daemon=True)
+        self.dl2, self.cartella = dl2, cartella
+        self.ultimi_riassunti = 0.0
+
+    def riassunti(self):
+        if time.time() - self.ultimi_riassunti < RIASSUNTI_OGNI_S:
+            return
+        self.ultimi_riassunti = time.time()
+        try:
+            aggiorna_riassunti(self.cartella, time.time())
+        except Exception as e:
+            log(f'Riassunti dello storico: {type(e).__name__}: {e}')
+
+    def run(self):
+        nomi, prossima_copia = None, 0.0
+        while True:
+            self.riassunti()
+            if time.time() >= prossima_copia and FINESTRA_PRONTA.is_set():
+                try:
+                    if nomi is None:
+                        _, _, nomi, _ = leggi_live(self.dl2.live())
+                    copiati = copia_storico_vecchio(self.dl2, self.cartella, nomi, time.time(), dopo=self.riassunti)
+                    if copiati:
+                        log(f'Storico vecchio: copiati {copiati} giorni dal DL2.')
+                    prossima_copia = time.time() + RICOPIA_OGNI_S
+                except Exception as e:
+                    log(f'Storico vecchio: {type(e).__name__}: {e}. Riprovo fra {ATTESA_ERRORE_COPIA_S // 60} minuti.')
+                    prossima_copia = time.time() + ATTESA_ERRORE_COPIA_S
+            time.sleep(60)
 
 
 def attesa_giro(adesso):
@@ -554,11 +805,13 @@ def aggiorna_storia(storia, dl2, dati, nomi, da_recuperare):
     DL2 non ha, perche' era spento anche lui, mancherebbero per sempre).
     Lo storico non deve mai fermare il resto: un errore si scrive e basta."""
     try:
-        storia.pulisci(time.time())
+        storia.scorri(time.time())
         if dati.get('misura') and not dati.get('avviso'):
             storia.aggiungi({int(dati['misura'] // 60 * 60): per_storia(dati)})
         if da_recuperare:
             recupera_giorno(dl2, storia, nomi, da_recuperare.pop(0))
+        if not da_recuperare:
+            FINESTRA_PRONTA.set()       # ora puo' partire la copia dello storico vecchio
     except Exception as e:
         log(f'Storico: {type(e).__name__}: {e}')
 
@@ -571,6 +824,8 @@ def giro(dl2, mqtt):
     except OSError as e:            # i grafici non ci saranno, il resto si'
         log(f'Storico non disponibile: {e}')
         storia = None
+    else:
+        StoricoVecchio(dl2).start()
     da_recuperare = None            # si calcola all'avvio e dopo ogni interruzione
     while True:
         try:
