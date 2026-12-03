@@ -183,9 +183,14 @@ function mostra(d) {
         testo('s_' + k + '_v', manca(v(k)) ? '--' : v(k) > 0 ? nf0.format(v(k)) + '%' : (k === 'r2' ? 'chiusa' : 'spenta'));
         $('s_' + k).classList.toggle('accesa', v(k) > 0);
     });
-    $('c_solare').classList.toggle('attivo', v('r1') > 0);
-    /* il ramo che la valvola R2 tiene chiuso diventa grigio (riscaldamento.css) */
-    $('c_solare').dataset.r2 = manca(v('r2')) ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
+    /* la pompa R1 fa scorrere il tratteggio, anche nelle serpentine; la
+       serpentina che la valvola R2 esclude, coi suoi tubi, diventa grigia
+       (riscaldamento.css) */
+    const r2 = manca(v('r2')) ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
+    ['c_solare', 'c_serpentine'].forEach(id => {
+        $(id).classList.toggle('attivo', v('r1') > 0);
+        $(id).dataset.r2 = r2;
+    });
     $('c_casa').classList.toggle('attivo', v('r3') > 0);
     document.querySelectorAll('.schema .sonda[data-sensore]').forEach(g =>
         g.classList.toggle('guasta', !!sonde[g.dataset.sensore] && manca(sonde[g.dataset.sensore].valore)));

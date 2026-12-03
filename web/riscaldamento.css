@@ -33,9 +33,20 @@
 .schema .circuito.attivo .flusso { opacity: .9; animation: scorri 1.1s linear infinite; }
 @keyframes scorri { to { stroke-dashoffset: -14; } }
 @media (prefers-reduced-motion: reduce) { .schema .circuito.attivo .flusso { animation: none; } }
-/* la valvola a tre vie R2: con R2 chiusa il ritorno ai pannelli esce dal ramo
-   alto della cisterna, aperta da quello basso. Il ramo chiuso e' grigio e
-   senza flusso (data-r2 lo mette riscaldamento.js; senza dato niente grigio) */
+/* le serpentine nella cisterna: dal rosso dove entra il caldo al blu dove esce,
+   con un bordo del colore della pagina che le stacca dall'acqua. Gli estremi
+   sono dritti, a filo della parete, dove si attaccano i tubi di fuori */
+.schema .tubo.serp { stroke-linecap: butt; }
+.schema .serp-alone { fill: none; stroke: var(--superficie); stroke-width: 8; stroke-linejoin: round; }
+.schema .serp-caldo { stop-color: color-mix(in srgb, var(--caldo) 70%, var(--superficie)); }
+.schema .serp-freddo { stop-color: color-mix(in srgb, var(--freddo) 70%, var(--superficie)); }
+/* dove il ritorno della serpentina alta incrocia il tubo caldo: uno stacco
+   nel tubo che passa sotto */
+.schema .ponte { fill: none; stroke: var(--superficie); stroke-width: 10; }
+/* la valvola a tre vie R2 sceglie la serpentina: chiusa quella alta, aperta
+   quella bassa. L'altra, coi suoi tubi (il ramo caldo dopo lo sdoppiamento e il
+   ritorno), e' grigia e senza flusso (data-r2 lo mette riscaldamento.js su
+   c_solare e c_serpentine; senza dato niente grigio) */
 .schema [data-r2="chiusa"] .tubo.ramo-basso,
 .schema [data-r2="aperta"] .tubo.ramo-alto { stroke: color-mix(in srgb, var(--testo-3) 60%, var(--superficie)); }
 .schema .circuito[data-r2="chiusa"] .flusso.ramo-basso,

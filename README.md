@@ -948,10 +948,14 @@ ricarica:
   ‹ › portano indietro e avanti di un periodo, fino al 10/7/2024; "Torna a
   oggi" riporta al presente. Le API: `/api/riscaldamento/storia?sensore=t6&periodo=anno&fine=2025-12-31`
   (`periodo` 1h, 6h, oggi, 7g, 30g, anno, tutto; `fine` l'ultimo giorno).
-- Nello schema, la valvola a tre vie R2 sceglie da dove il ritorno ai
-  pannelli esce dalla cisterna: **con R2 chiusa il ramo basso è grigio, con
-  R2 aperta quello alto** (e senza flusso); senza dato restano blu tutti e
-  due.
+- Nello schema, nella cisterna ci sono le due serpentine del solare, alta e
+  bassa, attaccate ai tubi: il caldo dei pannelli si sdoppia, entra in cima a
+  ciascuna ed esce in fondo verso la valvola a tre vie R2. R2 sceglie la
+  serpentina: **con R2 chiusa passa da quella alta e la bassa è grigia, con
+  R2 aperta il contrario**. Grigi, e senza flusso, anche i tubi di quella
+  esclusa: il ramo rosso dopo lo sdoppiamento e il ritorno blu. Senza dato
+  niente è grigio. Le serpentine vanno dal rosso, dove entra il caldo, al
+  blu, dove esce.
 
 **Verso Home Assistant** con una connessione MQTT sua (client
 `riscaldamento-<nome del computer>`, stesso utente del `.env`):
@@ -973,7 +977,7 @@ ricarica:
 - in alto lo schema dell'impianto, lo stesso della pagina, con la card
   `custom:riscaldamento-schema-card` (sorgente in
   `homeassistant/riscaldamento/`, installata in `/config/www/riscaldamento/`,
-  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.2.0`). Trova
+  risorsa `/local/riscaldamento/riscaldamento-schema-card.js?v=1.3.0`). Trova
   da sola le entità dalla sigla; un tocco su una sonda apre il suo dettaglio
   di HA, col grafico. Sotto c'è il collegamento alla pagina: con
   `pagina: ":5000/riscaldamento"` la card lo costruisce sull'indirizzo da cui

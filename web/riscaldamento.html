@@ -57,19 +57,30 @@
                 <defs>
                     <linearGradient id="g_acqua" x1="0" y1="0" x2="0" y2="1"></linearGradient>
                     <clipPath id="c_cisterna"><rect x="200" y="110" width="90" height="270" rx="16"/></clipPath>
+                    <!-- le serpentine: rosse dove entra il caldo, blu dove esce -->
+                    <linearGradient id="g_serp_alta" gradientUnits="userSpaceOnUse" x1="0" y1="147" x2="0" y2="201"><stop offset="0" class="serp-caldo"/><stop offset="1" class="serp-freddo"/></linearGradient>
+                    <linearGradient id="g_serp_bassa" gradientUnits="userSpaceOnUse" x1="0" y1="310" x2="0" y2="364"><stop offset="0" class="serp-caldo"/><stop offset="1" class="serp-freddo"/></linearGradient>
                 </defs>
 
-                <!-- circuito solare: caldo dai pannelli alla cisterna. Il ritorno
-                     ai pannelli esce dalla cisterna dal ramo alto o da quello basso,
-                     come sceglie la valvola R2: il ramo chiuso diventa grigio -->
+                <!-- circuito solare: il caldo dai pannelli si divide in due rami, uno
+                     per serpentina della cisterna, e dalle serpentine torna ai pannelli.
+                     La valvola R2 sceglie il ramo (chiusa: quello alto; aperta: quello
+                     basso); l'altro diventa grigio. I rami si disegnano prima del
+                     tratto comune, che resta sopra lo sdoppiamento -->
                 <g class="circuito" id="c_solare">
-                    <path class="tubo caldo" d="M125 92H176V147H200M176 147V352H200"/>
-                    <path class="tubo freddo ramo-alto" d="M200 160H150V300"/>
-                    <path class="tubo freddo ramo-basso" d="M200 372H150V300"/>
+                    <path class="tubo caldo ramo-alto" d="M176 147H200"/>
+                    <path class="tubo caldo ramo-basso" d="M176 147V310H200"/>
+                    <path class="tubo caldo" d="M125 92H176V147"/>
+                    <path class="flusso caldo ramo-alto" d="M176 147H200"/>
+                    <path class="flusso caldo ramo-basso" d="M176 147V310H200"/>
+                    <path class="flusso caldo" d="M125 92H176V147"/>
+                    <!-- il ritorno dalla serpentina alta passa sopra il tubo caldo: uno stacco nel tubo sotto -->
+                    <path class="ponte" d="M183 201H169"/>
+                    <path class="tubo freddo ramo-alto" d="M200 201H150V300"/>
+                    <path class="tubo freddo ramo-basso" d="M200 364H150V300"/>
                     <path class="tubo freddo" d="M150 300H31V176"/>
-                    <path class="flusso caldo" d="M125 92H176V147H200M176 147V352H200"/>
-                    <path class="flusso freddo ramo-alto" d="M200 160H150V300"/>
-                    <path class="flusso freddo ramo-basso" d="M200 372H150V300"/>
+                    <path class="flusso freddo ramo-alto" d="M200 201H150V300"/>
+                    <path class="flusso freddo ramo-basso" d="M200 364H150V300"/>
                     <path class="flusso freddo" d="M150 300H31V176"/>
                 </g>
                 <!-- circuito della casa: dall'alto della cisterna alla casa e ritorno in fondo -->
@@ -86,6 +97,17 @@
 
                 <!-- cisterna: il colore segue la temperatura delle sonde -->
                 <rect class="cisterna-acqua" x="200" y="110" width="90" height="270" rx="16" fill="url(#g_acqua)"/>
+                <!-- le due serpentine del solare: il caldo entra in cima a ciascuna ed
+                     esce in fondo, dopo aver scaldato l'acqua. Sopra l'acqua, quindi
+                     fuori da c_solare; la stessa valvola R2 ingrigisce quella esclusa -->
+                <g class="circuito" id="c_serpentine">
+                    <path class="serp-alone" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                    <path class="serp-alone" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                    <path class="tubo serp ramo-alto" stroke="url(#g_serp_alta)" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                    <path class="tubo serp ramo-basso" stroke="url(#g_serp_bassa)" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                    <path class="flusso ramo-alto" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                    <path class="flusso ramo-basso" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+                </g>
                 <rect class="cisterna" x="200" y="110" width="90" height="270" rx="16"/>
                 <text class="scritta forte" x="245" y="248" text-anchor="middle" id="s_cisterna_media">--</text>
                 <text class="scritta piccola alone" x="245" y="266" text-anchor="middle">media</text>
@@ -166,7 +188,7 @@
                 <g id="s_cisterna_sonde"></g>
             </svg>
             </div>
-            <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno; grigio: il ramo che la valvola R2 tiene chiuso (con R2 chiusa quello in basso, aperta quello in alto). Il tratteggio si muove quando la pompa del circuito è accesa.</p>
+            <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno. Nella cisterna ci sono due serpentine: con la valvola R2 chiusa l’acqua dei pannelli passa da quella alta, con R2 aperta da quella bassa; l’altra, coi suoi tubi, è grigia. Il tratteggio si muove quando la pompa del circuito è accesa.</p>
         </section>
 
         <section class="scheda" aria-labelledby="t_sonde">

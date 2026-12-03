@@ -11,9 +11,11 @@
  *      sopra i 75 °C), dall'alto in basso dove sono davvero;
  *    - le pompe accese sono verdi e il tratteggio sui tubi scorre quando la
  *      pompa del circuito gira;
- *    - il ritorno ai pannelli esce dalla cisterna dal ramo alto o da quello
- *      basso, come sceglie la valvola a tre vie R2: il ramo chiuso e' grigio
- *      (R2 chiusa: quello basso; R2 aperta: quello alto; senza dato nessuno);
+ *    - nella cisterna le due serpentine del solare, alta e bassa, attaccate ai
+ *      tubi: il caldo dei pannelli entra in cima a ciascuna ed esce in fondo.
+ *      La valvola a tre vie R2 sceglie da quale passa (chiusa: l'alta; aperta:
+ *      la bassa); l'altra e' grigia coi suoi tubi, cioe' il ramo caldo dopo lo
+ *      sdoppiamento e il ritorno (senza dato niente grigio);
  *    - una sonda guasta (la centralina non la legge) e' rossa e dice "guasta";
  *    - un tocco su una sonda, una pompa o la valvola apre il dettaglio
  *      dell'entita' di Home Assistant, col suo grafico.
@@ -38,7 +40,7 @@
  * ============================================================================
  */
 
-const VERSIONE = '1.2.0';
+const VERSIONE = '1.3.0';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const Base = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
 
@@ -107,15 +109,22 @@ const SCHEMA = `
 <svg class="schema" viewBox="0 0 560 410" role="group" aria-label="Schema del riscaldamento solare con le misure di adesso">
   <defs>
     <linearGradient id="g_acqua" x1="0" y1="0" x2="0" y2="1"></linearGradient>
+    <linearGradient id="g_serp_alta" gradientUnits="userSpaceOnUse" x1="0" y1="147" x2="0" y2="201"><stop offset="0" class="serp-caldo"/><stop offset="1" class="serp-freddo"/></linearGradient>
+    <linearGradient id="g_serp_bassa" gradientUnits="userSpaceOnUse" x1="0" y1="310" x2="0" y2="364"><stop offset="0" class="serp-caldo"/><stop offset="1" class="serp-freddo"/></linearGradient>
   </defs>
   <g class="circuito" id="c_solare">
-    <path class="tubo caldo" d="M125 92H176V147H200M176 147V352H200"/>
-    <path class="tubo freddo ramo-alto" d="M200 160H150V300"/>
-    <path class="tubo freddo ramo-basso" d="M200 372H150V300"/>
+    <path class="tubo caldo ramo-alto" d="M176 147H200"/>
+    <path class="tubo caldo ramo-basso" d="M176 147V310H200"/>
+    <path class="tubo caldo" d="M125 92H176V147"/>
+    <path class="flusso ramo-alto" d="M176 147H200"/>
+    <path class="flusso ramo-basso" d="M176 147V310H200"/>
+    <path class="flusso" d="M125 92H176V147"/>
+    <path class="ponte" d="M183 201H169"/>
+    <path class="tubo freddo ramo-alto" d="M200 201H150V300"/>
+    <path class="tubo freddo ramo-basso" d="M200 364H150V300"/>
     <path class="tubo freddo" d="M150 300H31V176"/>
-    <path class="flusso" d="M125 92H176V147H200M176 147V352H200"/>
-    <path class="flusso ramo-alto" d="M200 160H150V300"/>
-    <path class="flusso ramo-basso" d="M200 372H150V300"/>
+    <path class="flusso ramo-alto" d="M200 201H150V300"/>
+    <path class="flusso ramo-basso" d="M200 364H150V300"/>
     <path class="flusso" d="M150 300H31V176"/>
   </g>
   <g class="circuito" id="c_casa">
@@ -127,6 +136,14 @@ const SCHEMA = `
   <polygon class="pannello" points="24,170 118,86 132,98 38,182"/>
   <path class="pannello-righe" d="M47 149l14 12M70 128l14 12M94 107l14 12"/>
   <rect x="200" y="110" width="90" height="270" rx="16" ry="16" fill="url(#g_acqua)" class="acqua"/>
+  <g class="circuito" id="c_serpentine">
+    <path class="serp-alone" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+    <path class="serp-alone" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+    <path class="tubo serp ramo-alto" stroke="url(#g_serp_alta)" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+    <path class="tubo serp ramo-basso" stroke="url(#g_serp_bassa)" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+    <path class="flusso ramo-alto" d="M200 147H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+    <path class="flusso ramo-basso" d="M200 310H262a9 9 0 0 1 0 18H218a9 9 0 0 0 0 18H262a9 9 0 0 1 0 18H200"/>
+  </g>
   <rect class="cisterna" x="200" y="110" width="90" height="270" rx="16" ry="16"/>
   <text class="scritta forte alone" x="245" y="248" text-anchor="middle" id="s_media">--</text>
   <text class="scritta piccola alone" x="245" y="266" text-anchor="middle">media</text>
@@ -217,7 +234,16 @@ const STILE = `
   .animato .circuito.attivo .flusso { animation: scorri 1.1s linear infinite; }
   @keyframes scorri { to { stroke-dashoffset: -14; } }
   @media (prefers-reduced-motion: reduce) { .animato .circuito.attivo .flusso { animation: none; } }
-  /* il ramo che la valvola R2 tiene chiuso: grigio e senza flusso */
+  /* le serpentine nella cisterna: dal rosso dove entra il caldo al blu dove esce,
+     staccate dall'acqua da un bordo del colore della card; estremi a filo della parete */
+  .tubo.serp { stroke-linecap: butt; }
+  .serp-alone { fill: none; stroke: var(--card-background-color, var(--ha-card-background, #fff)); stroke-width: 8;
+                stroke-linejoin: round; }
+  .serp-caldo { stop-color: var(--red-color, #db4437); }
+  .serp-freddo { stop-color: var(--blue-color, #2196f3); }
+  /* il ritorno della serpentina alta incrocia il tubo caldo: uno stacco nel tubo sotto */
+  .ponte { fill: none; stroke: var(--card-background-color, var(--ha-card-background, #fff)); stroke-width: 10; }
+  /* la serpentina che la valvola R2 esclude, coi suoi tubi: grigia e senza flusso */
   .radice [data-r2="chiusa"] .tubo.ramo-basso,
   .radice [data-r2="aperta"] .tubo.ramo-alto { stroke: var(--disabled-text-color, #bdbdbd); }
   .radice .circuito[data-r2="chiusa"] .flusso.ramo-basso,
@@ -384,9 +410,14 @@ class RiscaldamentoSchemaCard extends Base {
       this._testo('v_' + k, x === null ? '--' : x > 0 ? nf0.format(x) + '%' : (k === 'r2' ? 'chiusa' : 'spenta'));
       this._ombra.getElementById('s_' + k).classList.toggle('accesa', x > 0);
     });
-    this._ombra.getElementById('c_solare').classList.toggle('attivo', v('r1') > 0);
-    // il ramo che la valvola R2 tiene chiuso diventa grigio (STILE)
-    this._ombra.getElementById('c_solare').dataset.r2 = v('r2') === null ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
+    // la pompa R1 fa scorrere il tratteggio, anche nelle serpentine; la serpentina
+    // che la valvola R2 esclude, coi suoi tubi, diventa grigia (STILE)
+    const r2 = v('r2') === null ? '' : v('r2') > 0 ? 'aperta' : 'chiusa';
+    ['c_solare', 'c_serpentine'].forEach(id => {
+      const g = this._ombra.getElementById(id);
+      g.classList.toggle('attivo', v('r1') > 0);
+      g.dataset.r2 = r2;
+    });
     this._ombra.getElementById('c_casa').classList.toggle('attivo', v('r3') > 0);
     this._ombra.querySelectorAll('.sonda[data-sensore]').forEach(g => {
       const l = letti[g.dataset.sensore];
