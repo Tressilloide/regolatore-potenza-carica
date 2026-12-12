@@ -395,8 +395,9 @@ function etichettaFinestra(d) {
         const t = a.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
         return d.passato ? t : 'oggi, ' + t;
     }
-    if (d.periodo === 'mese') return a.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
-    if (d.periodo === 'anno_solare') return String(a.getFullYear());
+    /* dal giorno del server, non dall'orologio del browser: va bene in ogni fuso */
+    if (d.periodo === 'mese') return new Date(d.giorno_fine + 'T12:00:00').toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+    if (d.periodo === 'anno_solare') return d.giorno_fine.slice(0, 4);
     const conAnno = { day: 'numeric', month: 'short', year: 'numeric' };
     return a.toLocaleDateString('it-IT', a.getFullYear() === b.getFullYear() ? { day: 'numeric', month: 'short' } : conAnno)
         + ' – ' + b.toLocaleDateString('it-IT', conAnno);
