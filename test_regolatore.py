@@ -684,9 +684,12 @@ class TestStatistiche(unittest.TestCase):
         self.assertEqual(i('tutto', '2026-11-10', '2026-09-14'), ('2026-09-14', '2026-11-10'))
         self.assertEqual(i('anno', '2026-11-10', '2025-09-14'), ('2026-01-01', '2026-11-10'))
         self.assertEqual(i('2026-02', '2026-11-10', '2026-01-01'), ('2026-02-01', '2026-02-28'))
+        self.assertEqual(i('2025', '2026-11-10', '2025-03-01'), ('2025-01-01', '2025-12-31'))     # un anno solare
+        self.assertEqual(i('mese', '2026-11-10', '2025-03-01'), ('2026-11-01', '2026-11-10'))
+        self.assertEqual(i('365g', '2026-11-10', '2025-03-01'), ('2025-11-11', '2026-11-10'))
         self.assertEqual(i(None, '2026-11-10', '2026-01-01', da='2026-03-01', a='2026-03-05'),
                          ('2026-03-01', '2026-03-05'))
-        for sbagliato in ('ieri', '0g', '2026-13', 'g'):
+        for sbagliato in ('ieri', '0g', '2026-13', 'g', '0000'):
             with self.assertRaises(ValueError, msg=sbagliato):
                 i(sbagliato, '2026-11-10', '2026-01-01')
         with self.assertRaises(ValueError):
@@ -2144,6 +2147,25 @@ class TestServizio(unittest.TestCase):
                 tutto = sw.storia_emporia('generale', 'tutto', dati, adesso)
                 self.assertEqual((tutto['inizio'], tutto['copia_in_corso'], len(tutto['punti'])),
                                  (ora(2026, 10, 14), False, 59 + 1))   # 59 giorni e il buco del 20/11
+                # il mese del calendario: dal primo, l'asse fino alla fine del mese; si sfoglia di mese in mese
+                m = sw.storia_emporia('generale', 'mese', dati, adesso)
+                self.assertEqual((m['passo'], m['inizio'], m['fine'], m['passato'], m['giorno_fine']),
+                                 (3600, ora(2026, 12, 1), ora(2027, 1, 1), False, '2026-12-12'))
+                self.assertEqual(m['statistiche']['kwh'], 11 * 24 + 20)
+                self.assertEqual((m['statistiche']['kwh_giorno'], m['statistiche']['media_w']), (round(284 / 12, 3), 1000))   # sui 12 giorni passati, non 31
+                m = sw.storia_emporia('generale', 'mese', dati, adesso, '2026-11-05')
+                self.assertEqual((m['inizio'], m['fine'], m['passato'], m['giorno_fine'], m['mancano_giorni']),
+                                 (ora(2026, 11, 1), ora(2026, 12, 1), True, '2026-11-30', 1))
+                self.assertFalse(sw.storia_emporia('generale', 'mese', dati, adesso, '2026-12-03')['passato'])
+                # l'anno solare: da gennaio, i kWh di ogni giorno; i giorni prima del Vue non mancano
+                y = sw.storia_emporia('generale', 'anno_solare', dati, adesso)
+                self.assertEqual((y['passo'], y['inizio'], y['fine'], y['mancano_giorni']),
+                                 (86400, ora(2026, 1, 1), ora(2027, 1, 1), 1))
+                self.assertEqual(y['punti'][0], [ora(2026, 10, 14), 13.0])
+                y = sw.storia_emporia('generale', 'anno_solare', dati, adesso, '2025-03-01')
+                self.assertEqual((y['passato'], y['giorno_fine'], y['punti']), (True, '2025-12-31', []))
+                r = client.get('/api/emporia/storia?canale=1&periodo=mese&fine=2026-11-01').get_json()
+                self.assertTrue(r['success'] and r['passato'])
                 # sfogliando: un anno che finisce prima del Vue e' vuoto, senza giorni mancanti
                 vecchio = sw.storia_emporia('generale', 'anno', dati, adesso, '2026-01-31')
                 self.assertEqual((vecchio['punti'], vecchio['mancano_giorni'], vecchio['passato']), ([], 0, True))
@@ -2199,7 +2221,7 @@ class TestServizio(unittest.TestCase):
                 for indirizzo in ('canale=1&periodo=anno&fine=2026-13-01', 'canale=1&periodo=3g'):
                     self.assertEqual(client.get('/api/emporia/storia?' + indirizzo).status_code, 400, indirizzo)
             pagina = client.get('/circuiti').get_data(as_text=True)
-            for pezzo in ('data-p="tutto"', 'id="g_sfoglia"', 'id="g_prima"', 'id="g_oggi"'):
+            for pezzo in ('data-p="tutto"', 'data-p="mese"', 'data-p="anno_solare"', 'id="g_sfoglia"', 'id="g_prima"', 'id="g_oggi"'):
                 self.assertIn(pezzo, pagina)
 
     def test_grafico_del_riscaldamento(self):
@@ -2328,7 +2350,9 @@ class TestServizio(unittest.TestCase):
             r = sw.storia_riscaldamento('r1', 'anno', dati, adesso)
             self.assertEqual(r['serie'][0]['punti'][0], [mezzanotte(0), 50.0])
             s = r['serie'][0]['statistiche']
-            self.assertEqual((s['acceso'], s['acceso_s']), (0.5, round(0.5 * (38 * 86400 + 25 * 3600 + adesso - mezzanotte(40)))))
+            # 39 giorni (il 22/11 manca) piu' oggi fin qui: in Italia il 25/10 ha 25 ore
+            accesi = mezzanotte(40) - mezzanotte(0) - (mezzanotte(31) - mezzanotte(30)) + adesso - mezzanotte(40)
+            self.assertEqual((s['acceso'], s['acceso_s']), (0.5, round(0.5 * accesi)))
             # sfogliare il passato: un giorno, 7 giorni, un anno
             o = sw.storia_riscaldamento('t6', 'oggi', dati, adesso, fine_giorno='2026-11-20')
             self.assertEqual((o['passato'], o['giorno_fine'], o['inizio'], o['fine']), (True, '2026-11-20', mezzanotte(28), mezzanotte(29)))
@@ -2340,17 +2364,41 @@ class TestServizio(unittest.TestCase):
             self.assertEqual(vecchio['serie'][0]['punti'][-1], [mezzanotte(28), 78.5])
             # da oggi in poi non e' passato; 1 ora non si sfoglia
             self.assertFalse(sw.storia_riscaldamento('t6', 'oggi', dati, adesso, fine_giorno='2026-12-05')['passato'])
+            # il mese del calendario: medie di ogni ora, l'asse fino alla fine del mese; si sfoglia di mese in mese
+            gennaio = int(time.mktime((2027, 1, 1, 0, 0, 0, 0, 0, -1)))
+            m = sw.storia_riscaldamento('t6', 'mese', dati, adesso)
+            self.assertEqual((m['passo'], m['inizio'], m['fine'], m['passato'], m['giorno_fine'], m['mancano_giorni']),
+                             (3600, mezzanotte(39), gennaio, False, '2026-12-02', 0))
+            self.assertEqual(m['serie'][0]['punti'][0], [mezzanotte(39) + 36000, 89.0])
+            self.assertNotIn('banda', m['serie'][0])
+            m = sw.storia_riscaldamento('t6', 'mese', dati, adesso, fine_giorno='2026-11-10')
+            self.assertEqual((m['inizio'], m['fine'], m['passato'], m['giorno_fine'], m['mancano_giorni']),
+                             (mezzanotte(9), mezzanotte(39), True, '2026-11-30', 1))
+            self.assertFalse(sw.storia_riscaldamento('t6', 'mese', dati, adesso, fine_giorno='2026-12-01')['passato'])
+            # l'anno solare: da gennaio, un punto al giorno con la fascia; si sfoglia di anno in anno
+            y = sw.storia_riscaldamento('t6', 'anno_solare', dati, adesso)
+            gennaio_2026 = int(time.mktime((2026, 1, 1, 0, 0, 0, 0, 0, -1)))
+            self.assertEqual((y['passo'], y['inizio'], y['fine'], y['mancano_giorni']), (86400, gennaio_2026, gennaio, 296))   # copia in corso
+            self.assertEqual(y['serie'][0]['banda'][0], [mezzanotte(0), 50.0, 51.0])
+            # durante la copia dal DL2 i giorni prima dello storico mancano: arriveranno
+            y = sw.storia_riscaldamento('t6', 'anno_solare', dati, adesso, fine_giorno='2025-03-01')
+            self.assertEqual((y['passato'], y['giorno_fine'], y['mancano_giorni']), (True, '2025-12-31', 365))
+            self.assertEqual([s['punti'] for s in y['serie']], [[]])
             self.assertFalse(sw.storia_riscaldamento('t6', '1h', dati, adesso, fine_giorno='2026-11-20')['passato'])
             # finita la copia dello storico vecchio, lo si sa
             with open(os.path.join(cartella, 'storico_vecchio.json'), 'w') as f:
                 json.dump({'vuoti': [], 'primo_giorno': '2026-10-23'}, f)
             self.assertFalse(sw.storia_riscaldamento('t6', '30g', dati, adesso)['copia_in_corso'])
+            # finita la copia, i giorni prima dello storico non mancano: non ci sono mai stati
+            self.assertEqual(sw.storia_riscaldamento('t6', 'anno_solare', dati, adesso)['mancano_giorni'], 1)
+            y = client.get('/api/riscaldamento/storia?sensore=t6&periodo=anno_solare&fine=2025-01-01').get_json()
+            self.assertEqual((y['success'], y['passato'], y['mancano_giorni']), (True, True, 0))
             r = client.get('/api/riscaldamento/storia?sensore=t6&periodo=anno&fine=2026-11-20').get_json()
             self.assertTrue(r['success'])
             for fine in ('2026-1-5', 'domani', '2026-02-30', '../x'):
                 self.assertEqual(client.get('/api/riscaldamento/storia?sensore=t6&periodo=oggi&fine=' + fine).status_code, 400, fine)
         pagina = client.get('/riscaldamento').get_data(as_text=True)
-        for pezzo in ('data-p="30g"', 'data-p="anno"', 'data-p="tutto"', 'id="g_sfoglia"', 'class="tubo freddo ramo-basso"'):
+        for pezzo in ('data-p="30g"', 'data-p="anno"', 'data-p="mese"', 'data-p="anno_solare"', 'data-p="tutto"', 'id="g_sfoglia"', 'class="tubo freddo ramo-basso"'):
             self.assertIn(pezzo, pagina)
 
 

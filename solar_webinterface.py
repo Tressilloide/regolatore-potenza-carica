@@ -1731,13 +1731,15 @@ def api_emporia():
 
 # Grafici di /circuiti, come /riscaldamento: (durata, passo dei punti). 'oggi'
 # (un giorno) va da mezzanotte, '7g' dalla mezzanotte di 6 giorni fa: dallo
-# storico al minuto. '30g', 'anno' e 'tutto' (durata in giorni) vengono dalle
-# ore che emporia.py copia dal cloud: medie di ogni ora per 30 giorni, i kWh
-# di ogni giorno per un anno e per tutto (dal 14/9/2022).
+# storico al minuto. '30g', 'mese', 'anno', 'anno_solare' e 'tutto' (durata in
+# giorni; mese e anno solare sono quelli del calendario) vengono dalle ore che
+# emporia.py copia dal cloud: medie di ogni ora per 30 giorni e per un mese, i
+# kWh di ogni giorno per un anno e per tutto (dal 14/9/2022).
 PERIODI_EMPORIA = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300), '7g': (7 * 86400, 1800),
-                   '30g': (30, 3600), 'anno': (365, 86400), 'tutto': (None, 86400)}
-PERIODI_LUNGHI_EMPORIA = ('30g', 'anno', 'tutto')
-GIORNI_EMPORIA = {'oggi': 1, '7g': 7, '30g': 30, 'anno': 365}   # si sfogliano tanti giorni per volta
+                   '30g': (30, 3600), 'mese': (None, 3600), 'anno': (365, 86400),
+                   'anno_solare': (None, 86400), 'tutto': (None, 86400)}
+PERIODI_LUNGHI_EMPORIA = ('30g', 'mese', 'anno', 'anno_solare', 'tutto')
+GIORNI_EMPORIA = ('oggi', '7g', '30g', 'mese', 'anno', 'anno_solare')   # si sfogliano
 RITARDO_EMPORIA_S = 120     # l'ultimo minuto completo nel cloud e' di due minuti fa
 _storie = {}                # percorso -> ((mtime, dimensione), {minuto: {canale: valore}})
 
@@ -1969,17 +1971,13 @@ def storia_emporia_breve(canale, periodo, dati, adesso, passato, ultimo_giorno):
             'statistiche': stat, 'unita': 'W', 'mancano_giorni': 0, 'giorni_ore': sorted(dalle_ore)}
 
 def storia_emporia_lunga(canale, periodo, adesso, ultimo_giorno, primo_giorno):
-    """30 giorni (la media di ogni ora, in W), un anno e tutto (i kWh di ogni
-    giorno, a colonne), fino al giorno ultimo_giorno, dalle ore che
+    """30 giorni e un mese (la media di ogni ora, in W), un anno, l'anno solare
+    e tutto (i kWh di ogni giorno, a colonne), fino al giorno ultimo_giorno, dalle ore che
     emporia.py copia dal cloud. Statistiche: kWh del periodo, media al
     giorno, il giorno di piu' consumo, la potenza media e l'ora di punta."""
     giorni_n, passo = PERIODI_EMPORIA[periodo]
     oggi = giorno_locale(adesso)
-    if periodo == 'tutto':
-        primo = min(primo_giorno or ultimo_giorno, ultimo_giorno)
-    else:
-        primo = giorno_locale(mezzanotte_locale(mezzanotte_di(ultimo_giorno), -(giorni_n - 1)))
-    inizio, asse = mezzanotte_di(primo), int(mezzanotte_locale(mezzanotte_di(ultimo_giorno), 1))
+    primo, inizio, asse = finestra_lunga(periodo, ultimo_giorno, giorni_n, primo_giorno)
     riassunti = giorni_emporia(primo, ultimo_giorno, 'giorni')
     per_giorno = [(g, r) for g in sorted(riassunti) if (r := giorno_emporia(riassunti[g], canale))]
     if passo == 3600:
@@ -2018,8 +2016,7 @@ def storia_emporia(canale, periodo, dati=None, adesso=None, fine_giorno=None):
     adesso = time.time() if adesso is None else adesso
     dati = dati or {}
     oggi = giorno_locale(adesso)
-    passato = periodo in GIORNI_EMPORIA and bool(fine_giorno) and fine_giorno < oggi
-    ultimo_giorno = fine_giorno if passato else oggi
+    ultimo_giorno, passato = fine_del_periodo(periodo, fine_giorno, oggi, GIORNI_EMPORIA)
     primo, copia = stato_copia_emporia()
     if periodo in PERIODI_LUNGHI_EMPORIA:
         risposta = storia_emporia_lunga(canale, periodo, adesso, ultimo_giorno, primo)
@@ -2033,8 +2030,9 @@ def storia_emporia(canale, periodo, dati=None, adesso=None, fine_giorno=None):
 def api_emporia_storia():
     """Il grafico di un circuito (o generale, non misurati, somma dei
     circuiti) nell'ultima ora, nelle ultime 6 ore, in un giorno, in 7 o 30
-    giorni, in un anno o in tutto lo storico; fine=AAAA-MM-GG per sfogliare il
-    passato. Legge lo storico e le ore che scrive emporia.py: qui niente cloud."""
+    giorni, in un mese, in un anno (anche solare) o in tutto lo storico;
+    fine=AAAA-MM-GG per sfogliare il passato. Legge lo storico e le ore che
+    scrive emporia.py: qui niente cloud."""
     canale = request.args.get('canale', '')
     periodo = request.args.get('periodo', '1h')
     fine = request.args.get('fine') or None
@@ -2062,15 +2060,17 @@ def api_riscaldamento():
     return jsonify(dati)
 
 # Grafici di /riscaldamento: (durata, passo dei punti). 'oggi' va da mezzanotte,
-# '7g' dalla mezzanotte di 6 giorni fa: dallo storico al minuto. '30g', 'anno'
-# e 'tutto' (durata in giorni) vengono dai riassunti dei giorni che scrive
-# riscaldamento.py: medie di ogni ora per 30 giorni, un punto al giorno per un
-# anno e per tutto lo storico (dal 10/7/2024, copiato dal DL2).
+# '7g' dalla mezzanotte di 6 giorni fa: dallo storico al minuto. '30g', 'mese',
+# 'anno', 'anno_solare' e 'tutto' (durata in giorni; mese e anno solare sono
+# quelli del calendario) vengono dai riassunti dei giorni che scrive
+# riscaldamento.py: medie di ogni ora per 30 giorni e per un mese, un punto al
+# giorno per un anno e per tutto lo storico (dal 10/7/2024, copiato dal DL2).
 PERIODI_RISCALDAMENTO = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300), '7g': (7 * 86400, 1800),
-                         '30g': (30, 3600), 'anno': (365, 86400), 'tutto': (None, 86400)}
-PERIODI_LUNGHI_RISCALDAMENTO = ('30g', 'anno', 'tutto')
-# Si sfogliano i periodi che finiscono in un giorno scelto: tanti giorni per volta
-GIORNI_RISCALDAMENTO = {'oggi': 1, '7g': 7, '30g': 30, 'anno': 365}
+                         '30g': (30, 3600), 'mese': (None, 3600), 'anno': (365, 86400),
+                         'anno_solare': (None, 86400), 'tutto': (None, 86400)}
+PERIODI_LUNGHI_RISCALDAMENTO = ('30g', 'mese', 'anno', 'anno_solare', 'tutto')
+# Si sfogliano i periodi che finiscono in un giorno scelto (vedi fine_del_periodo)
+GIORNI_RISCALDAMENTO = ('oggi', '7g', '30g', 'mese', 'anno', 'anno_solare')
 BUCO_RISCALDAMENTO_S = 300  # lo storico recuperato dal DL2 ha un punto ogni 5 minuti: e' continuo
 BUCO_GIORNI_S = 90000       # fra due punti al giorno: 25 ore col cambio d'ora
 CIFRE_RISCALDAMENTO = {'temperatura': 1, 'pressione': 2, 'energia': 3}
@@ -2143,6 +2143,42 @@ def leggi_riassunti_mese(mese, parte, cartella=None):
             del _riassunti[k]
     _riassunti[(percorso, parte)] = (firma, dati)
     return dati
+
+def primo_del_mese_dopo(giorno):
+    """'AAAA-MM-01' del mese dopo quello del giorno 'AAAA-MM-GG'."""
+    a, m = int(giorno[:4]), int(giorno[5:7])
+    return f'{a + 1:04d}-01-01' if m == 12 else f'{a:04d}-{m + 1:02d}-01'
+
+def fine_del_periodo(periodo, fine_giorno, oggi, sfogliabili):
+    """(ultimo giorno coi dati, passato) di un periodo dei grafici che finisce
+    nel giorno fine_giorno ('AAAA-MM-GG', per sfogliare il passato). Il mese e
+    l'anno solare finiscono con il mese o l'anno di quel giorno. Senza
+    fine_giorno, o se il periodo arriva a oggi, ad adesso."""
+    if not fine_giorno or periodo not in sfogliabili:
+        return oggi, False
+    if periodo == 'mese':
+        fine_giorno = giorno_locale(mezzanotte_di(primo_del_mese_dopo(fine_giorno)) - 43200)
+    elif periodo == 'anno_solare':
+        fine_giorno = fine_giorno[:4] + '-12-31'
+    return (fine_giorno, True) if fine_giorno < oggi else (oggi, False)
+
+def finestra_lunga(periodo, ultimo, giorni_n, primo_archivio):
+    """(primo giorno, inizio, fine dell'asse) di 30 giorni, mese, anno, anno
+    solare o tutto, coi dati fino al giorno ultimo. Il mese e l'anno solare
+    vanno dal primo all'ultimo giorno del calendario: l'asse arriva in fondo
+    anche quando i dati si fermano a oggi."""
+    asse = int(mezzanotte_locale(mezzanotte_di(ultimo), 1))
+    if periodo == 'tutto':
+        primo = min(primo_archivio or ultimo, ultimo)
+    elif periodo == 'mese':
+        primo = ultimo[:8] + '01'
+        asse = int(mezzanotte_di(primo_del_mese_dopo(ultimo)))
+    elif periodo == 'anno_solare':
+        primo = ultimo[:4] + '-01-01'
+        asse = int(mezzanotte_di(f'{int(ultimo[:4]) + 1:04d}-01-01'))
+    else:
+        primo = giorno_locale(mezzanotte_locale(mezzanotte_di(ultimo), -(giorni_n - 1)))
+    return primo, mezzanotte_di(primo), asse
 
 def mesi_tra(primo, ultimo):
     """I mesi 'AAAA-MM' dal giorno primo al giorno ultimo."""
@@ -2231,9 +2267,10 @@ def statistiche_lunghe(per_giorno, tipo, adesso_valore, adesso):
     return stat
 
 def storia_riscaldamento_lunga(sensore, periodo, sonde, nome, tipo, unita, dati, adesso, ultimo):
-    """30 giorni, un anno o tutto, fino al giorno ultimo, dai riassunti dei
-    giorni (vedi leggi_riassunti_mese): medie di ogni ora per 30 giorni, la
-    media di ogni giorno per anno e tutto, con minimo e massimo del giorno
+    """30 giorni, un mese, un anno, l'anno solare o tutto, fino al giorno
+    ultimo, dai riassunti dei giorni (vedi leggi_riassunti_mese): medie di
+    ogni ora per 30 giorni e per il mese, la media di ogni giorno per anno,
+    anno solare e tutto, con minimo e massimo del giorno
     (la "banda") per una temperatura o la pressione; pompe e valvola come
     parte del giorno in cui erano accese; il calore sempre come totale di ogni
     giorno, a colonne."""
@@ -2241,11 +2278,9 @@ def storia_riscaldamento_lunga(sensore, periodo, sonde, nome, tipo, unita, dati,
     if tipo == 'energia':
         passo = 86400
     primo_archivio = primo_giorno_riscaldamento()
-    if periodo == 'tutto':
-        primo = min(primo_archivio or ultimo, ultimo)
-    else:
-        primo = giorno_locale(mezzanotte_locale(mezzanotte_di(ultimo), -(giorni_n - 1)))
-    inizio, asse = mezzanotte_di(primo), int(mezzanotte_locale(mezzanotte_di(ultimo), 1))
+    primo, inizio, asse = finestra_lunga(periodo, ultimo, giorni_n, primo_archivio)
+    # i giorni prima dello storico mancano solo finche' la copia dal DL2 non e' finita
+    da_contare = primo if copia_storico_in_corso() else max(primo, primo_archivio or primo)
     giorni_r, ore_r = {}, {}
     for mese in mesi_tra(primo, ultimo):
         giorni_r.update(leggi_riassunti_mese(mese, 'giorni'))
@@ -2255,7 +2290,7 @@ def storia_riscaldamento_lunga(sensore, periodo, sonde, nome, tipo, unita, dati,
               and isinstance(giorni_r[g].get('s'), dict)]
     live = {s.get('chiave'): s.get('valore') for s in (dati or {}).get('sensori') or [] if isinstance(s, dict)}
     live['calore'] = ((dati or {}).get('calore') or {}).get('oggi_kwh')
-    con_banda = periodo != '30g' and len(sonde) == 1 and tipo in ('temperatura', 'pressione')
+    con_banda = passo != 3600 and len(sonde) == 1 and tipo in ('temperatura', 'pressione')
     serie, coperti = [], set()
     for s in sonde:
         k = s['chiave']
@@ -2286,7 +2321,7 @@ def storia_riscaldamento_lunga(sensore, periodo, sonde, nome, tipo, unita, dati,
         serie = [x for x in serie if x['punti']]
     oggi = giorno_locale(adesso)
     attesi = [g for g in (giorno_locale(mezzanotte_locale(inizio, i)) for i in range((asse - inizio) // 86400 + 1))
-              if primo <= g <= min(ultimo, oggi)]
+              if da_contare <= g <= min(ultimo, oggi)]
     ultimi = [p[0] for x in serie for p in x['punti'] if p[1] is not None]
     return {'sensore': sensore, 'nome': nome, 'tipo': tipo, 'unita': unita, 'periodo': periodo,
             'passo': passo, 'inizio': inizio, 'fine': asse, 'ultimo': max(ultimi) if ultimi else inizio,
@@ -2302,8 +2337,7 @@ def storia_riscaldamento(sensore, periodo, dati=None, adesso=None, fine_giorno=N
     senza, o da oggi in poi, il periodo arriva ad adesso."""
     adesso = time.time() if adesso is None else adesso
     oggi = giorno_locale(adesso)
-    passato = periodo in GIORNI_RISCALDAMENTO and bool(fine_giorno) and fine_giorno < oggi
-    ultimo_giorno = fine_giorno if passato else oggi
+    ultimo_giorno, passato = fine_del_periodo(periodo, fine_giorno, oggi, GIORNI_RISCALDAMENTO)
     sonde, nome, tipo, unita = sonde_riscaldamento(sensore, dati)
     if periodo in PERIODI_LUNGHI_RISCALDAMENTO:
         risposta = storia_riscaldamento_lunga(sensore, periodo, sonde, nome, tipo, unita, dati, adesso, ultimo_giorno)
@@ -2311,7 +2345,7 @@ def storia_riscaldamento(sensore, periodo, dati=None, adesso=None, fine_giorno=N
                         copia_in_corso=copia_storico_in_corso())
         return risposta
     if passato:             # fino all'ultimo secondo di quel giorno
-        adesso = mezzanotte_locale(mezzanotte_di(fine_giorno), 1) - 1
+        adesso = mezzanotte_locale(mezzanotte_di(ultimo_giorno), 1) - 1
     durata, passo = PERIODI_RISCALDAMENTO[periodo]
     giorni = 8 if periodo == '7g' else 2
     minuti = {}
@@ -2358,8 +2392,9 @@ def storia_riscaldamento(sensore, periodo, dati=None, adesso=None, fine_giorno=N
 def api_riscaldamento_storia():
     """Il grafico di una sonda della cisterna solare (o di tutta la cisterna)
     nell'ultima ora, nelle ultime 6 ore, in un giorno, in 7 o 30 giorni, in un
-    anno o in tutto lo storico; fine=AAAA-MM-GG per sfogliare il passato.
-    Legge lo storico e i riassunti che scrive riscaldamento.py."""
+    mese, in un anno (anche solare) o in tutto lo storico; fine=AAAA-MM-GG per
+    sfogliare il passato. Legge lo storico e i riassunti che scrive
+    riscaldamento.py."""
     sensore = request.args.get('sensore', '')
     periodo = request.args.get('periodo', '1h')
     fine = request.args.get('fine') or None

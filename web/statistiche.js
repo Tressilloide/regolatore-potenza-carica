@@ -102,7 +102,9 @@ function scala(base, tinta) {
 /* ------------------------------------------------------------------
    Stato della pagina
    ------------------------------------------------------------------ */
-const PERIODI = ['7g', '30g', '90g', 'anno', 'tutto'];
+/* 'mese' e 'anno' arrivano a oggi dal primo del mese e da gennaio; 'AAAA-MM' e
+   'AAAA' sono un mese o un anno del calendario passati, scelti con ‹ › */
+const PERIODI = ['7g', '30g', '90g', 'mese', 'anno', 'tutto'];
 const stato = {
     periodo: memoria('stat_periodo') || '30g',
     tempo: memoria('stat_tempo') || 'sole',
@@ -110,7 +112,9 @@ const stato = {
     profilo: 'tutti',
     calendario: memoria('stat_calendario') || 'autosufficienza',
 };
-if (!PERIODI.includes(stato.periodo) && !/^\d{4}-\d{2}$/.test(stato.periodo)) stato.periodo = '30g';
+const unMese = p => p === 'mese' || /^\d{4}-\d{2}$/.test(p);
+const unAnno = p => p === 'anno' || /^\d{4}$/.test(p);
+if (!PERIODI.includes(stato.periodo) && !unMese(stato.periodo) && !unAnno(stato.periodo)) stato.periodo = '30g';
 /* 'g:AAAA-MM-GG' = un giorno solo (scelto dal calendario): non si ricorda fra una visita e l'altra */
 const giornoScelto = () => stato.periodo.startsWith('g:') ? stato.periodo.slice(2) : null;
 const queryPeriodo = () => giornoScelto() ? `da=${giornoScelto()}&a=${giornoScelto()}` : 'periodo=' + encodeURIComponent(stato.periodo);
@@ -293,15 +297,24 @@ function avviso(titolo, testo) {
     box.appendChild(a);
 }
 function segnaPeriodo() {
+    const p = stato.periodo;
     $('filtri_periodo').querySelectorAll('button').forEach(b => {
-        b.classList.toggle('attivo', b.dataset.p === stato.periodo);
-        b.setAttribute('aria-pressed', b.dataset.p === stato.periodo);
+        const si = b.dataset.p === p || (b.dataset.p === 'mese' && unMese(p)) || (b.dataset.p === 'anno' && unAnno(p));
+        b.classList.toggle('attivo', si);
+        b.setAttribute('aria-pressed', si);
     });
-    const mese = /^\d{4}-\d{2}$/.test(stato.periodo);
-    $('sel_mese').value = mese ? stato.periodo : '';
+    const mese = /^\d{4}-\d{2}$/.test(p);
+    $('sel_mese').value = mese ? p : '';
     $('sel_mese').classList.toggle('attivo', mese);
     $('csv').href = '/api/statistiche.csv?' + queryPeriodo();
-    $('passo_giorno').hidden = !giornoScelto();
+    /* ‹ › vanno di giorno in giorno, di mese in mese o di anno in anno */
+    const cosa = giornoScelto() ? 'Giorno' : unMese(p) ? 'Mese' : unAnno(p) ? 'Anno' : null;
+    $('passo_giorno').hidden = !cosa;
+    if (cosa) [['btn_prima', ' prima'], ['btn_dopo', ' dopo']].forEach(([id, dove]) => {
+        $(id).setAttribute('aria-label', cosa + dove);
+        $(id).title = cosa + dove;
+    });
+    segnaPassi();
 }
 $('filtri_periodo').addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -309,15 +322,39 @@ $('filtri_periodo').addEventListener('click', e => {
     scegliPeriodo(b.dataset.p);
 });
 $('sel_mese').addEventListener('change', e => { if (e.target.value) scegliPeriodo(e.target.value); });
-function passoGiorno(verso) {
-    const g = giornoScelto();
-    if (!g || !d?.calendario) return;
-    const tutti = d.calendario.map(c => c[0]);
-    const nuovo = tutti[tutti.indexOf(g) + verso];
-    if (nuovo) scegliPeriodo('g:' + nuovo);
+/* i giorni, i mesi o gli anni in archivio, e quello scelto ('mese' e 'anno': quelli di oggi) */
+function passi() {
+    const p = stato.periodo;
+    if (!d?.copertura) return null;
+    if (giornoScelto()) return d.calendario ? { tutti: d.calendario.map(c => c[0]), qui: giornoScelto(), periodo: g => 'g:' + g } : null;
+    const oggi = d.oggi || '';
+    if (unMese(p)) {
+        const qui = p === 'mese' ? oggi.slice(0, 7) : p;
+        return { tutti: d.copertura.mesi, qui, periodo: m => m === oggi.slice(0, 7) ? 'mese' : m };
+    }
+    if (unAnno(p)) {
+        const anni = [...new Set(d.copertura.mesi.map(m => m.slice(0, 4)))];
+        return { tutti: anni, qui: p === 'anno' ? oggi.slice(0, 4) : p, periodo: a => a === oggi.slice(0, 4) ? 'anno' : a };
+    }
+    return null;
 }
-$('btn_prima').addEventListener('click', () => passoGiorno(-1));
-$('btn_dopo').addEventListener('click', () => passoGiorno(1));
+/* il piu' vicino prima o dopo, anche se quello scelto non ha dati (le date ISO si ordinano come testo) */
+function vicino(x, verso) {
+    return verso < 0 ? x.tutti.filter(v => v < x.qui).pop() : x.tutti.find(v => v > x.qui);
+}
+function segnaPassi() {
+    const x = passi();
+    if (!x) return;
+    $('btn_prima').disabled = !vicino(x, -1);
+    $('btn_dopo').disabled = !vicino(x, 1);
+}
+function passo(verso) {
+    const x = passi();
+    const nuovo = x && vicino(x, verso);
+    if (nuovo) scegliPeriodo(x.periodo(nuovo));
+}
+$('btn_prima').addEventListener('click', () => passo(-1));
+$('btn_dopo').addEventListener('click', () => passo(1));
 
 /* ------------------------------------------------------------------
    Disegno
@@ -339,6 +376,7 @@ function disegna() {
         cop.mesi.slice().reverse().forEach(m => sel.add(new Option(nomeMese(m, true), m)));
         segnaPeriodo();
     }
+    segnaPassi();
     if (d.vuoto) {
         $('contenuto').hidden = true;
         $('periodo_testo').textContent = 'Nessun dato in questo periodo';
@@ -347,11 +385,8 @@ function disegna() {
     const p = d.periodo;
     let testo = p.da === p.a ? data(p.da).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
         : `${dataBreve(p.da)} – ${dataLunga(p.a)} · ${p.giorni} giorni`;
-    if (giornoScelto()) {
-        const tutti = d.calendario.map(c => c[0]), i = tutti.indexOf(p.da);
-        $('btn_prima').disabled = i <= 0;
-        $('btn_dopo').disabled = i < 0 || i >= tutti.length - 1;
-    }
+    if (!giornoScelto() && unMese(stato.periodo)) testo = `${nomeMese(p.da.slice(0, 7), true)} · ${p.giorni} giorni`;
+    if (!giornoScelto() && unAnno(stato.periodo)) testo = `${p.da.slice(0, 4)} · ${p.giorni} giorni`;
     if (p.a === d.oggi) testo += ' · oggi fino alle ' + new Date(d.adesso * 1000).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
     $('periodo_testo').textContent = testo;
     $('piede_ora').textContent = 'aggiornate alle ' + new Date(d.adesso * 1000).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });

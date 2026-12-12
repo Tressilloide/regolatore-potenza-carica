@@ -304,20 +304,26 @@ async function aggiorna() {
 
 /* ---------- grafico di una sonda ----------
    Un <dialog>, come in /circuiti: il tasto Indietro del telefono lo chiude.
-   Giorno, 7 e 30 giorni e anno si sfogliano all'indietro (fineGiorno e'
-   l'ultimo giorno del grafico; null: fino ad adesso). 30 giorni, anno e tutto
-   vengono dai riassunti dei giorni: medie di ogni ora o un punto al giorno. */
+   Giorno, 7 e 30 giorni e 12 mesi si sfogliano all'indietro di tanti giorni,
+   il mese (del calendario) di mese in mese, l'anno (da gennaio) di anno in
+   anno: fineGiorno e' un giorno dentro l'ultimo del grafico; null: fino ad
+   adesso. 30 giorni, mese, 12 mesi, anno e tutto vengono dai riassunti dei
+   giorni: medie di ogni ora o un punto al giorno. */
 const PERIODI = {
     '1h': { quando: 'nell’ultima ora', passo: 'un punto al minuto', tacca: 600 },
     '6h': { quando: 'nelle ultime 6 ore', passo: 'un punto al minuto', tacca: 3600 },
     oggi: { quando: 'oggi', prima: 'quel giorno', passo: 'medie di 5 minuti', tacca: 3 * 3600, giorni: 1 },
     '7g': { quando: 'negli ultimi 7 giorni', prima: 'in quei 7 giorni', passo: 'medie di mezz’ora', tacca: 86400, giorni: 7 },
     '30g': { quando: 'negli ultimi 30 giorni', prima: 'in quei 30 giorni', passo: 'medie di un’ora', giorni: 30 },
-    anno: { quando: 'nell’ultimo anno', prima: 'in quell’anno', passo: 'un punto al giorno', giorni: 365 },
+    mese: { quando: 'questo mese', prima: 'in quel mese', passo: 'medie di un’ora', calendario: 'mese' },
+    anno: { quando: 'negli ultimi 12 mesi', prima: 'in quei 12 mesi', passo: 'un punto al giorno', giorni: 365 },
+    anno_solare: { quando: 'quest’anno', prima: 'in quell’anno', passo: 'un punto al giorno', calendario: 'anno' },
     tutto: { quando: 'in tutto lo storico', passo: 'un punto al giorno' },
 };
-const LUNGO = p => p === '30g' || p === 'anno' || p === 'tutto';
-const GIORNALIERO = p => p === 'anno' || p === 'tutto';
+const LUNGO = p => ['30g', 'mese', 'anno', 'anno_solare', 'tutto'].includes(p);
+const GIORNALIERO = p => ['anno', 'anno_solare', 'tutto'].includes(p);
+/* si sfogliano: tanti giorni per volta, oppure di mese in mese e di anno in anno */
+const SFOGLIABILE = p => !!(PERIODI[p].giorni || PERIODI[p].calendario);
 const GRAFICO_OGNI_MS = 60000;
 let periodo = Object.hasOwn(PERIODI, memoria('periodo_riscaldamento')) ? memoria('periodo_riscaldamento') : '6h';
 let fineGiorno = null;      // 'AAAA-MM-GG' sfogliando il passato
@@ -340,7 +346,7 @@ function quandoPeriodo(d) {
 function quandoT(d, t) {
     if (manca(t)) return '';
     if (GIORNALIERO(d.periodo)) return ' (' + dataAnno(t) + ')';
-    if (d.periodo === '30g') return ' (' + dataBreve(t) + ' ' + ora(t) + ')';
+    if (d.periodo === '30g' || d.periodo === 'mese') return ' (' + dataBreve(t) + ' ' + ora(t) + ')';
     if (d.periodo === '7g') return ' (' + giorno(t) + ' ' + ora(t) + ')';
     return ' alle ' + ora(t);
 }
@@ -389,14 +395,16 @@ function etichettaFinestra(d) {
         const t = a.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
         return d.passato ? t : 'oggi, ' + t;
     }
+    if (d.periodo === 'mese') return a.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+    if (d.periodo === 'anno_solare') return String(a.getFullYear());
     const conAnno = { day: 'numeric', month: 'short', year: 'numeric' };
     return a.toLocaleDateString('it-IT', a.getFullYear() === b.getFullYear() ? { day: 'numeric', month: 'short' } : conAnno)
         + ' – ' + b.toLocaleDateString('it-IT', conAnno);
 }
 function mostraSfoglia() {
-    const giorni = PERIODI[periodo].giorni;
-    $('g_sfoglia').hidden = !giorni;
-    if (!giorni) return;
+    const si = SFOGLIABILE(periodo);
+    $('g_sfoglia').hidden = !si;
+    if (!si) return;
     const d = storia?.periodo === periodo ? storia : null;
     testo('g_quando', d ? etichettaFinestra(d) : '…');
     /* indietro fino al primo giorno dello storico */
@@ -405,13 +413,24 @@ function mostraSfoglia() {
     $('g_oggi').hidden = !fineGiorno;
 }
 function sfoglia(verso) {
-    const giorni = PERIODI[periodo].giorni;
-    if (!giorni) return;
-    /* a mezzogiorno: col cambio dell'ora il giorno resta quello */
-    const x = new Date((fineGiorno || storia?.giorno_fine || isoGiorno(new Date())) + 'T12:00:00');
-    x.setDate(x.getDate() + verso * giorni);
-    const nuovo = isoGiorno(x);
-    fineGiorno = nuovo >= isoGiorno(new Date()) ? null : nuovo;
+    const { giorni, calendario } = PERIODI[periodo];
+    if (!giorni && !calendario) return;
+    const da = fineGiorno || storia?.giorno_fine || isoGiorno(new Date()), oggi = isoGiorno(new Date());
+    if (calendario) {
+        /* il mese o l'anno prima o dopo: basta un giorno dentro, il server
+           arriva fino all'ultimo. Si conta a mano: setMonth salta dal 31. */
+        let a = +da.slice(0, 4), m = +da.slice(5, 7) + verso;
+        if (calendario === 'anno') { a += verso; m = 1; }
+        if (m < 1) { m = 12; a--; } else if (m > 12) { m = 1; a++; }
+        const nuovo = `${a}-${due(m)}-01`, n = calendario === 'anno' ? 4 : 7;
+        fineGiorno = nuovo.slice(0, n) >= oggi.slice(0, n) ? null : nuovo;
+    } else {
+        /* a mezzogiorno: col cambio dell'ora il giorno resta quello */
+        const x = new Date(da + 'T12:00:00');
+        x.setDate(x.getDate() + verso * giorni);
+        const nuovo = isoGiorno(x);
+        fineGiorno = nuovo >= oggi ? null : nuovo;
+    }
     mostraSfoglia();
     caricaStoria();
 }
@@ -476,7 +495,7 @@ $('schema').addEventListener('keydown', e => {
 document.querySelectorAll('#g_periodi button').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.p === periodo) return;
     periodo = b.dataset.p;
-    if (!PERIODI[periodo].giorni) fineGiorno = null;    // 1 ora, 6 ore e tutto arrivano ad adesso
+    if (!SFOGLIABILE(periodo)) fineGiorno = null;       // 1 ora, 6 ore e tutto arrivano ad adesso
     memoria('periodo_riscaldamento', periodo);
     mostraPeriodo();
     sottotitolo();
@@ -489,7 +508,7 @@ async function caricaStoria() {
     if (!scelto) return;
     const n = ++richiesta;
     $('g_area').classList.add('carica');
-    const fine = fineGiorno && PERIODI[periodo].giorni ? '&fine=' + fineGiorno : '';
+    const fine = fineGiorno && SFOGLIABILE(periodo) ? '&fine=' + fineGiorno : '';
     let d = null;
     try {
         const r = await fetch(`/api/riscaldamento/storia?sensore=${encodeURIComponent(scelto)}&periodo=${periodo}${fine}`, { cache: 'no-store' });
@@ -502,6 +521,7 @@ async function caricaStoria() {
         return;
     }
     storia = d;
+    if (!d.passato) fineGiorno = null;          // arriva a oggi: si aggiorna ogni minuto
     mostraStoria();
     mostraSfoglia();
 }
@@ -659,7 +679,7 @@ function tacche(d) {
         }
         return out;
     }
-    if (d.periodo === '7g' || d.periodo === '30g') {
+    if (d.periodo === '7g' || d.periodo === '30g' || d.periodo === 'mese') {
         const ogni = d.periodo === '7g' ? 1 : innerWidth < 480 ? 10 : 5;
         for (let g = 0; ; g += ogni) {
             const t = da();
@@ -683,7 +703,7 @@ function tacche(d) {
 }
 function etichettaTacca(d, t) {
     if (d.periodo === '7g') return t >= d.fine ? '' : giorno(t);
-    if (d.periodo === '30g') return t >= d.fine ? '' : dataBreve(t);
+    if (d.periodo === '30g' || d.periodo === 'mese') return t >= d.fine ? '' : dataBreve(t);
     if (GIORNALIERO(d.periodo)) {
         const x = new Date(t * 1000);
         const mese = x.toLocaleDateString('it-IT', { month: 'short' });

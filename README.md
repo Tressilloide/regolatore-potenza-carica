@@ -512,14 +512,14 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | `GET /api/storico?range=1h\|6h\|24h\|7g` | Storico per i grafici |
 | `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni. `/api/sessioni` ha anche `ultima_ricarica`, l'ultima ricarica intera ricavata dalle sessioni registrate |
 | `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
-| `GET /api/emporia/storia?canale=&periodo=&fine=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h`, `oggi`, `7g`, `30g`, `anno` o `tutto`, come `/riscaldamento`; `fine=AAAA-MM-GG` per sfogliare il passato. Punti `[inizio, W]` (anno e tutto `[giorno, kWh]`) e statistiche, dallo storico e dalle ore di `emporia.py` (4.16) |
+| `GET /api/emporia/storia?canale=&periodo=&fine=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h`, `oggi`, `7g`, `30g`, `mese`, `anno` (12 mesi), `anno_solare` o `tutto`, come `/riscaldamento`; `fine=AAAA-MM-GG` per sfogliare il passato (per mese e anno solare basta un giorno dentro). Punti `[inizio, W]` (anno, anno solare e tutto `[giorno, kWh]`) e statistiche, dallo storico e dalle ore di `emporia.py` (4.16) |
 | `GET /riscaldamento`, `GET /api/riscaldamento` | La pagina della cisterna solare e i suoi dati, letti dal file di `riscaldamento.py` (4.17) |
-| `GET /api/riscaldamento/storia?sensore=&periodo=` | Il grafico di una sonda (`t1`, `r1`, `f19`...), di tutta la `cisterna` o del `calore` di oggi, per `1h`, `6h`, `oggi` o `7g`: per ogni serie i punti `[t, valore]` e le statistiche, dallo storico di `riscaldamento.py` (4.17) |
+| `GET /api/riscaldamento/storia?sensore=&periodo=&fine=` | Il grafico di una sonda (`t1`, `r1`, `f19`...), di tutta la `cisterna` o del `calore`, per `1h`, `6h`, `oggi`, `7g`, `30g`, `mese`, `anno` (12 mesi), `anno_solare` o `tutto`; `fine=AAAA-MM-GG` per sfogliare il passato: per ogni serie i punti `[t, valore]` e le statistiche, dallo storico di `riscaldamento.py` (4.17) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
 | `POST /api/programma` | Salva il programma settimanale: `{"programma": [{"giorni": [0..6], "ora": "HH:MM", "kwh", "attivo"}, ...]}` (0 = lunedì) |
 | `GET /api/previsione` | Sole previsto ora per ora, oggi e domani (4.15) |
 | `GET /statistiche` | La pagina Statistiche (4.14) |
-| `GET /api/statistiche?periodo=...` | Tutti i numeri della pagina Statistiche per un periodo: `7g`, `30g`, `90g`, `365g`, `anno`, `tutto`, un mese `AAAA-MM`, oppure `da=AAAA-MM-GG&a=AAAA-MM-GG` |
+| `GET /api/statistiche?periodo=...` | Tutti i numeri della pagina Statistiche per un periodo: `7g`, `30g`, `90g`, `365g`, `mese` (dal primo del mese), `anno` (da gennaio), `tutto`, un mese `AAAA-MM`, un anno `AAAA`, oppure `da=AAAA-MM-GG&a=AAAA-MM-GG` |
 | `GET /api/statistiche.csv?periodo=...` | La tabella dei giorni del periodo, per il foglio di calcolo |
 | `POST /api/settings` | Salva le impostazioni (tutto o niente) |
 | `POST /api/comando` | `{"nome": "modalita"\|"prelevabile"\|"obiettivo"\|"preset"\|"calma", "valore": ...}`, come i comandi Telegram |
@@ -693,8 +693,10 @@ fidarsene.
 `http://192.168.1.36:5000/statistiche` (dal pannello: l'icona con le tre
 barre in alto, o "Tutte le statistiche" nella scheda degli ultimi 14 giorni).
 Una pagina sola per tutto lo storico, con un filtro di periodo che vale per
-ogni scheda: 7, 30, 90 giorni, l'anno, tutto, un mese preciso, oppure un
-giorno solo toccandolo nel calendario.
+ogni scheda: 7, 30, 90 giorni, il mese (dal primo), l'anno (da gennaio),
+tutto, un mese preciso dal menu, oppure un giorno solo toccandolo nel
+calendario. Con un mese, un anno o un giorno scelto, le frecce ‹ › vanno al
+mese, all'anno o al giorno prima e dopo (solo quelli con dati).
 
 Cosa mostra: i totali con il confronto sul periodo precedente; il diagramma
 dei flussi (sole e rete verso casa, auto e immissione); l'energia nel tempo
@@ -793,7 +795,7 @@ Emporia Energy, e dal 28/11/2026 anche:
     dato. Emporia lascia vuoti i circuiti fermi a 0 W per ore, che quindi
     contano zero. Nel grafico al minuto di quel circuito restano buchi, e la
     pagina dice quanti minuti mancano.
-- **Le ore dal cloud**, per i grafici di 30 giorni, un anno e tutto, in
+- **Le ore dal cloud**, per i grafici da 30 giorni in su (anche mese e anno), in
   `emporia_storia/riassunti/AAAA-MM.json`, uno al mese: per ogni giorno e
   canale i W medi di ogni ora (23 o 25 col cambio d'ora), e il riassunto del
   giorno (kWh, ore col dato, l'ora di più consumo). Sono le ore del cloud,
@@ -849,21 +851,24 @@ Emporia Energy, e dal 28/11/2026 anche:
     medie di mezz'ora. Un giorno in cui i minuti coprono meno di metà delle
     ore del cloud (prima dello storico al minuto, o dopo un'interruzione di
     più di 7 giorni) viene dalle ore, un punto all'ora, e la pagina lo dice.
-  - **30 giorni**: la media di ogni ora. **Anno** e **Tutto** (dal
-    14/9/2022): i kWh di ogni giorno, a colonne.
+  - **30 giorni** e **Mese** (del calendario, dal primo all'ultimo): la
+    media di ogni ora. **12 mesi**, **Anno** (da gennaio a dicembre) e
+    **Tutto** (dal 14/9/2022): i kWh di ogni giorno, a colonne. Nel mese e
+    nell'anno in corso l'asse arriva in fondo e i dati si fermano a oggi.
   - Sopra il grafico: adesso, media, picco (sempre sui minuti) ed energia
     del periodo; sfogliando il passato, al posto di adesso il minimo. Per
     giorno e 7 giorni i kWh sono quelli di Emporia (le ore del cloud; oggi
-    gli stessi dell'elenco). In 30 giorni, anno e tutto: kWh del periodo,
+    gli stessi dell'elenco). Nei periodi da 30 giorni in su: kWh del periodo,
     media al giorno, il giorno di più consumo e la potenza media.
   - Un circuito senza dato in un'ora in cui il generale ce l'ha conta zero
     nei grafici lunghi (era fermo). Altrimenti i buchi restano buchi, e la
     pagina dice quanti minuti o giorni mancano. Sotto c'è la tabella dei
     numeri.
-  - **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e anno le
-    frecce ‹ › portano indietro e avanti di un periodo, fino al 14/9/2022;
-    "Torna a oggi" riporta al presente. Le API:
-    `/api/emporia/storia?canale=5&periodo=anno&fine=2025-12-31`.
+  - **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e 12 mesi le
+    frecce ‹ › portano indietro e avanti di un periodo, nel mese di mese in
+    mese, nell'anno di anno in anno, fino al 14/9/2022; "Torna a oggi"
+    riporta al presente. Le API:
+    `/api/emporia/storia?canale=5&periodo=anno_solare&fine=2025-01-01`.
   - Il grafico si aggiorna ogni minuto (il passato no) e si chiude anche col
     tasto Indietro del telefono. Il periodo scelto viene ricordato.
 - **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` (4.12).
@@ -979,17 +984,21 @@ ricarica:
 - Sotto, l'elenco di sonde, pompe e valvole a gruppi.
 - Toccando una sonda, una pompa o un riquadro si apre il grafico: 1 ora, 6
   ore, un giorno (medie di 5 minuti), 7 giorni (medie di mezz'ora), 30 giorni
-  (medie di un'ora), un anno o tutto lo storico (la media di ogni giorno; per
+  o il mese del calendario (medie di un'ora), 12 mesi, l'anno da gennaio a
+  dicembre o tutto lo storico (la media di ogni giorno; per
   una temperatura o la pressione con una fascia dal minimo al massimo del
   giorno), con adesso, media, minimo e massimo. Per le pompe: quanto tempo
   sono state accese (nell'anno: che parte di ogni giorno). Il calore dai
-  pannelli in 30 giorni, anno e tutto è a colonne, il totale di ogni giorno,
+  pannelli dai 30 giorni in su è a colonne, il totale di ogni giorno,
   col giorno migliore. Il riquadro della cisterna apre tutte le sue sonde
   insieme, dall'alto (colore scuro) al fondo (chiaro).
-- **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e anno le frecce
-  ‹ › portano indietro e avanti di un periodo, fino al 10/7/2024; "Torna a
-  oggi" riporta al presente. Le API: `/api/riscaldamento/storia?sensore=t6&periodo=anno&fine=2025-12-31`
-  (`periodo` 1h, 6h, oggi, 7g, 30g, anno, tutto; `fine` l'ultimo giorno).
+- **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e 12 mesi le
+  frecce ‹ › portano indietro e avanti di un periodo, nel mese di mese in
+  mese, nell'anno di anno in anno, fino al 10/7/2024; "Torna a oggi" riporta
+  al presente. Le API: `/api/riscaldamento/storia?sensore=t6&periodo=mese&fine=2025-01-01`
+  (`periodo` 1h, 6h, oggi, 7g, 30g, mese, anno, anno_solare, tutto; `fine`
+  l'ultimo giorno, o un giorno qualsiasi del mese o dell'anno). I giorni
+  prima del 10/7/2024 non contano come mancanti.
 - Nello schema, nella cisterna ci sono le due serpentine del solare, alta e
   bassa, attaccate ai tubi: il caldo dei pannelli si sdoppia, entra in cima a
   ciascuna ed esce in fondo verso la valvola a tre vie R2. R2 sceglie la

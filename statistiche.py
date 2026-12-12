@@ -668,8 +668,9 @@ def calcola(giorni, da, a, prezzi, limite_contatore=6600, previsioni=None):
 def intervallo(periodo, oggi, primo, da=None, a=None):
     """Da una scelta della pagina ai due giorni estremi (ISO, inclusi).
 
-    periodo: '7g', '30g', '90g', '365g', 'anno' (da gennaio), 'tutto', oppure
-    un mese 'AAAA-MM'. `da` e `a` espliciti hanno la precedenza.
+    periodo: '7g', '30g', '90g', '365g', 'mese' (dal primo del mese), 'anno'
+    (da gennaio), 'tutto', un mese 'AAAA-MM' o un anno solare 'AAAA'. `da` e `a` espliciti hanno la
+    precedenza.
     Solleva ValueError se la richiesta non si capisce.
     """
     if da or a:
@@ -683,8 +684,13 @@ def intervallo(periodo, oggi, primo, da=None, a=None):
         return primo, oggi
     if periodo == 'anno':
         return oggi[:4] + '-01-01', oggi
+    if periodo == 'mese':
+        return oggi[:8] + '01', oggi
     if periodo.endswith('g') and periodo[:-1].isdigit() and 1 <= int(periodo[:-1]) <= 3660:
         return (data(oggi) - datetime.timedelta(days=int(periodo[:-1]) - 1)).isoformat(), oggi
+    if len(periodo) == 4 and periodo.isdigit():
+        data(periodo + '-01-01')            # ValueError se l'anno non va
+        return periodo + '-01-01', periodo + '-12-31'
     if len(periodo) == 7 and periodo[4] == '-':
         inizio = data(periodo + '-01')
         fine = (inizio + datetime.timedelta(days=32)).replace(day=1) - datetime.timedelta(days=1)
