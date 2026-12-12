@@ -6,8 +6,10 @@ locale: i dati vanno solo al cloud di Emporia, quello dell'app Emporia Energy.
 Questo programma li riprende da li' con la libreria PyEmVue e:
   - scrive gli ultimi in emporia.json, che la pagina web mostra in /circuiti
     e il bot Telegram manda con /emporia;
-  - tiene lo storico al minuto di oggi e di ieri in emporia_storia/, per i
-    grafici della pagina (vedi Storia);
+  - tiene lo storico al minuto in emporia_storia/, per sempre, e ne
+    recupera dal cloud i buchi degli ultimi 7 giorni (vedi Storia);
+  - copia dal cloud le ore di ogni canale, dal giorno in cui c'e' il Vue
+    (settembre 2022), per i grafici di 30 giorni, un anno e tutto (vedi Ore);
   - li pubblica su MQTT per Home Assistant (dispositivo "Emporia", con MQTT
     Discovery), che li usa anche nella dashboard Energia.
 
@@ -51,7 +53,18 @@ SECONDO_DEL_GIRO = 15      # si legge al secondo 15 di ogni minuto, lontano dal 
 # al grafico del cloud. Il minuto delle 18:27 era ancora incompleto.
 RITARDO_MINUTO_S = 120
 RECUPERO_PEZZO_S = 12 * 3600   # il cloud da' al massimo 13 h 20 min di minuti per richiesta
-FINESTRA_6H_S = 6 * 3600       # i grafici vanno fino a 6 ore indietro, oppure da mezzanotte
+# I minuti il cloud li tiene circa 7 giorni (provato il 12/12/2026: 7 giorni fa
+# c'erano, 8 no); le ore invece per sempre, dal 14/9/2022.
+FINESTRA_GIORNI = 7        # oggi e i 6 giorni prima: i minuti che il giro tiene completi
+MINUTI_NEL_CLOUD_S = 7 * 86400 - 3600
+RICONTROLLA_MINUTI_S = 3600   # ogni ora si guarda se mancano minuti (un giro saltato)
+CHIESTI_DA_S = 3600        # un minuto chiesto e non avuto si richiede solo se era recente
+LAVORO_STORICO_S = 35      # in ogni giro, dopo la lettura, al piu' tanto per recupero e copia
+CARTELLA_ORE = 'riassunti'    # in DIR_STORIA: le ore dal cloud, un file al mese (vedi Ore)
+FILE_COPIA = 'copia.json'     # in CARTELLA_ORE: fin dove e' arrivata la copia delle ore vecchie
+MARGINE_ORA_S = 600        # un'ora si chiede 10 minuti dopo che e' finita
+RECENTI_GIORNI = 2         # ogni ora si richiedono le ore da 2 mezzanotti fa (vedi Ore)
+MESI_VUOTI_PER_FINIRE = 2  # tanti mesi senza dati di fila: il Vue non c'era ancora
 GIORNO_OGNI_S = 120        # kWh di oggi per circuito
 ATTESA_MAX_S = 900         # dopo un errore si riprova a 1, 2, 4... fino a 15 minuti
 CANALE_GENERALE = '1,2,3'  # il sensore sul generale
@@ -232,9 +245,10 @@ def minuto_di(istante):
     return int(istante // 60 * 60 - RITARDO_MINUTO_S)
 
 
-def mezzanotte(adesso):
+def mezzanotte(adesso, giorni=0):
+    """La mezzanotte (ora di casa) del giorno di adesso, o di tanti giorni dopo."""
     t = time.localtime(adesso)
-    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday + giorni, 0, 0, 0, 0, 0, -1))
 
 
 def giorno_di(t):
@@ -245,20 +259,26 @@ class Storia:
     """Lo storico al minuto di ogni canale, per i grafici di /circuiti.
 
     Un file per giorno, emporia_storia/AAAA-MM-GG.jsonl, con una riga breve
-    aggiunta in coda ogni minuto: {"t": inizio del minuto, "w": {canale: W}}.
-    Sulla scheda SD del Pi si scrivono cosi' circa 300 byte al minuto, invece
-    di riscrivere ogni volta un file intero. Si tengono oggi e ieri: bastano
-    per il grafico di oggi e per le 6 ore a cavallo della mezzanotte.
-    Un minuto gia' scritto non si riscrive: chi legge tiene l'ultima riga."""
+    aggiunta in coda ogni minuto: {"t": inizio del minuto, "w": {canale: W}}:
+    circa 300 byte al minuto invece di riscrivere un file intero. I file
+    restano per sempre (~70 MB l'anno); in memoria solo i minuti degli ultimi
+    FINESTRA_GIORNI giorni, quelli che il cloud ha ancora e che il giro tiene
+    completi (vedi mancanti e prepara_recupero). Un minuto gia' scritto non
+    si riscrive; quelli recuperati possono arrivare dopo quelli piu' nuovi:
+    chi legge non conta sull'ordine."""
 
     def __init__(self, cartella=DIR_STORIA, adesso=None):
         self.cartella = cartella
         self.minuti = set()
+        self.chiesti = set()        # chiesti al cloud, che non li aveva: non si richiedono
+        self.coda = []              # pezzi da recuperare, il piu' recente per primo
+        self.recupero = None        # [mancanti, primo, scritti finora] del recupero in corso
         os.makedirs(cartella, exist_ok=True)
-        self.giorno = None
-        self.pulisci(time.time() if adesso is None else adesso)
+        adesso = time.time() if adesso is None else adesso
+        self.giorno = giorno_di(adesso)
+        primo = giorno_di(mezzanotte(adesso, -(FINESTRA_GIORNI - 1)))
         for nome in sorted(os.listdir(cartella)):
-            if not nome.endswith('.jsonl'):
+            if not nome.endswith('.jsonl') or nome[:-6] < primo:
                 continue
             percorso = os.path.join(cartella, nome)
             with open(percorso, 'rb') as f:
@@ -272,18 +292,16 @@ class Storia:
                 except (ValueError, KeyError, TypeError):
                     continue
 
-    def pulisci(self, adesso):
-        """Al cambio di giorno: via i file prima di ieri."""
+    def scorri(self, adesso):
+        """Al cambio di giorno la finestra va avanti: i minuti piu' vecchi
+        escono dalla memoria (i file restano)."""
         oggi = giorno_di(adesso)
         if oggi == self.giorno:
             return
         self.giorno = oggi
-        da_tenere = mezzanotte(mezzanotte(adesso) - 3600)       # mezzanotte di ieri
-        ieri = giorno_di(da_tenere)
-        for nome in os.listdir(self.cartella):
-            if nome.endswith('.jsonl') and nome[:-6] < ieri:
-                os.remove(os.path.join(self.cartella, nome))
+        da_tenere = mezzanotte(adesso, -(FINESTRA_GIORNI - 1))
         self.minuti = {t for t in self.minuti if t >= da_tenere}
+        self.chiesti = {t for t in self.chiesti if t >= da_tenere}
 
     def aggiungi(self, punti):
         """punti: {inizio del minuto: {canale: W}}. Ritorna quanti ne ha scritti."""
@@ -300,11 +318,52 @@ class Storia:
         return sum(len(r) for r in per_giorno.values())
 
     def mancanti(self, adesso):
-        """I minuti che servono ai grafici e non ci sono: da mezzanotte (o da 6
-        ore fa, se e' prima) all'ultimo minuto che il cloud da' completo."""
-        inizio = int(min(mezzanotte(adesso), adesso - FINESTRA_6H_S) // 60 * 60)
+        """I minuti che mancano, dalla mezzanotte di FINESTRA_GIORNI - 1
+        giorni fa (ma non prima di quelli che il cloud ha ancora) all'ultimo
+        che il cloud da' completo; non quelli gia' chiesti invano."""
+        inizio = int(max(mezzanotte(adesso, -(FINESTRA_GIORNI - 1)), adesso - MINUTI_NEL_CLOUD_S) // 60 * 60)
         fine = int(adesso // 60 * 60 - RITARDO_MINUTO_S)
-        return [t for t in range(inizio, fine + 1, 60) if t not in self.minuti]
+        return [t for t in range(inizio, fine + 1, 60) if t not in self.minuti and t not in self.chiesti]
+
+    def prepara_recupero(self, adesso):
+        """All'avvio, dopo un errore e ogni ora: i minuti che mancano, in
+        pezzi da chiedere al cloud (vedi pezzi), che il giro recupera un po'
+        per volta (vedi lavora_storico). Ritorna quanti minuti mancano."""
+        mancano = self.mancanti(adesso)
+        self.coda = pezzi(mancano)
+        self.recupero = [len(mancano), mancano[0], 0] if mancano else None
+        return len(mancano)
+
+    def recupera_pezzo(self, vue, canali, adesso):
+        """Il primo pezzo della coda, dal cloud. I minuti che il cloud non ha
+        non si richiedono piu', se erano gia' vecchi di CHIESTI_DA_S (quelli
+        recenti potrebbero ancora arrivare). Finita la coda, una riga nel
+        journal. Ritorna i minuti scritti."""
+        inizio, fine = self.coda.pop(0)
+        scritti = self.aggiungi(recupera(vue, canali, inizio, fine, adesso))
+        vecchi = min(fine, adesso - CHIESTI_DA_S)
+        self.chiesti.update(t for t in range(inizio, int(vecchi) + 1, 60) if t not in self.minuti)
+        if self.recupero:
+            self.recupero[2] += scritti
+            if not self.coda:
+                n, primo, tutti = self.recupero
+                log(f'Storico: recuperati dal cloud {tutti} minuti su {n} mancanti '
+                    f'(dalle {time.strftime("%d/%m %H:%M", time.localtime(primo))}).')
+                self.recupero = None
+        return scritti
+
+
+def pezzi(mancano):
+    """I minuti mancanti in pezzi da chiedere al cloud, dal piu' recente:
+    ognuno va dal minuto mancante piu' nuovo al piu' vecchio entro 12 ore.
+    Un pezzo e' una richiesta per canale, quanti che siano i buchi dentro."""
+    out = []
+    for t in sorted(mancano, reverse=True):
+        if out and out[-1][1] - t < RECUPERO_PEZZO_S:
+            out[-1][0] = t
+        else:
+            out.append([t, t])
+    return [tuple(p) for p in out]
 
 
 def recupera(vue, canali, inizio, fine, adesso=None):
@@ -342,16 +401,245 @@ def recupera(vue, canali, inizio, fine, adesso=None):
     return punti
 
 
-def recupera_mancanti(vue, canali, storia, adesso):
-    """Riempie i buchi dello storico (avvio, cloud o rete fermi): una sola
-    finestra, dal primo minuto mancante all'ultimo, a pezzi di 12 ore."""
-    mancano = storia.mancanti(adesso)
-    if not mancano:
-        return 0
-    scritti = storia.aggiungi(recupera(vue, canali, mancano[0], mancano[-1], adesso))
-    log(f'Storico: recuperati dal cloud {scritti} minuti su {len(mancano)} mancanti '
-        f'(dalle {time.strftime("%d/%m %H:%M", time.localtime(mancano[0]))}).')
-    return scritti
+def lavora_storico(storia, ore, vue, canali, scadenza, orologio=time.time):
+    """Il lavoro sullo storico di un giro, dopo la lettura e fino a scadenza
+    (il giro dopo non deve slittare): prima i minuti che mancano, un pezzo
+    per volta dal piu' recente, poi le ore (vedi Ore). Un errore si scrive e
+    basta: non ferma il giro e non rifa' l'accesso; i minuti si richiedono al
+    controllo dopo, le ore fra un quarto d'ora."""
+    if storia is not None:
+        try:
+            while storia.coda and orologio() < scadenza:
+                storia.recupera_pezzo(vue, canali, orologio())
+        except Exception as e:
+            log(f'Storico: {type(e).__name__}: {e}')
+            storia.coda, storia.recupero = [], None
+    if ore is not None and orologio() < scadenza:
+        ore.lavora(vue, canali, orologio(), scadenza, orologio)
+
+
+# --- Le ore dal cloud, per i grafici lunghi -------------------------------------
+
+def mese_di(t):
+    return time.strftime('%Y-%m', time.localtime(t))
+
+
+def inizio_mese(mese, mesi=0):
+    """La mezzanotte del primo giorno di un mese 'AAAA-MM', o di tanti mesi dopo."""
+    return time.mktime((int(mese[:4]), int(mese[5:7]) + mesi, 1, 0, 0, 0, 0, 0, -1))
+
+
+def mezzanotte_di(giorno):
+    return time.mktime(time.strptime(giorno, '%Y-%m-%d'))
+
+
+def ore_del_giorno(giorno):
+    """24, o 23 e 25 nei giorni del cambio d'ora."""
+    inizio = mezzanotte_di(giorno)
+    return round((mezzanotte(inizio, 1) - inizio) / 3600)
+
+
+def riassumi_ore(per_canale, giorno):
+    """Le ore di un giorno {canale: [W...]} con "circuiti" (la somma dei
+    circuiti che hanno il dato) e "altro" (il generale meno i circuiti),
+    rifatti; e il riassunto del giorno di ogni canale: {"kwh", "n" ore col
+    dato, "hi"/"thi" l'ora di piu' consumo e quando}."""
+    inizio = mezzanotte_di(giorno)
+    n = ore_del_giorno(giorno)
+    ore = {k: v for k, v in per_canale.items() if k not in ('circuiti', 'altro') and isinstance(v, list)}
+    circuiti = [k for k in ore if k.isdigit()]
+    if circuiti:
+        somma, altro = [], []
+        for h in range(n):
+            presenti = [ore[k][h] for k in circuiti if h < len(ore[k]) and ore[k][h] is not None]
+            s = sum(presenti) if presenti else None
+            g = ore['generale'][h] if 'generale' in ore and h < len(ore['generale']) else None
+            somma.append(s)
+            altro.append(g - s if g is not None and s is not None else None)
+        ore['circuiti'], ore['altro'] = somma, altro
+    giorni = {}
+    for k, valori in ore.items():
+        validi = [(h, w) for h, w in enumerate(valori) if w is not None]
+        if not validi:
+            continue
+        h, hi = max(validi, key=lambda x: x[1])
+        giorni[k] = {'kwh': round(sum(w for _, w in validi) / 1000, 3), 'n': len(validi),
+                     'hi': hi, 'thi': int(inizio + 3600 * h)}
+    return ore, giorni
+
+
+def scrivi_compatto(percorso, dati):
+    tmp = percorso + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(dati, f, separators=(',', ':'), sort_keys=True)
+    os.replace(tmp, percorso)
+
+
+class Ore:
+    """Le ore di ogni canale dal cloud, per i grafici di 30 giorni, un anno e
+    tutto: il cloud le tiene per sempre (i minuti solo 7 giorni), complete e
+    uguali all'app. Un file al mese, emporia_storia/riassunti/AAAA-MM.json:
+      "fino": fin dove il mese e' stato chiesto al cloud;
+      "ore": {giorno: {canale: [W medi di ogni ora dalla mezzanotte, None
+             dove il cloud non ha il dato]}}, 23 o 25 ore col cambio d'ora;
+      "giorni": {giorno: {canale: riassunto}}, vedi riassumi_ore.
+    Il giro, dopo la lettura e il recupero dei minuti (vedi lavora), chiede:
+      - ogni ora, quelle da RECENTI_GIORNI mezzanotti fa all'ultima finita
+        da 10 minuti (17 richieste: il generale e i 16 circuiti);
+      - un mese per volta, dal piu' recente all'indietro, i mesi di cui
+        mancano ore prima di quelle (17 richieste, ~8 s; la prima volta ~52
+        mesi). Un mese passato in cui il generale non ha niente e' "vuoto"
+        (in FILE_COPIA); dopo MESI_VUOTI_PER_FINIRE di fila la copia e'
+        finita e in FILE_COPIA resta il primo giorno coi dati."""
+
+    def __init__(self, cartella=os.path.join(DIR_STORIA, CARTELLA_ORE)):
+        self.cartella = cartella
+        os.makedirs(cartella, exist_ok=True)
+        self.percorso_stato = os.path.join(cartella, FILE_COPIA)
+        self.stato = leggi_json(self.percorso_stato, {})
+        self.fatti = set()          # mesi chiesti per intero: non cambiano piu'
+        self.ultima_ora = 0         # la fine dell'ultima ora chiesta con le recenti
+        self.pausa_fino = 0.0
+
+    def leggi(self, mese):
+        dati = leggi_json(os.path.join(self.cartella, mese + '.json'), {})
+        if not isinstance(dati.get('ore'), dict) or not isinstance(dati.get('giorni'), dict):
+            dati = {'ore': {}, 'giorni': {}}
+        return dati
+
+    @staticmethod
+    def da_chiedere(canali):
+        """[(chiave, canale)]: prima il generale, poi i circuiti in ordine."""
+        scelti = [(chiave_storia(n), c) for (_, n), c in canali.items() if n == CANALE_GENERALE or n.isdigit()]
+        return sorted(scelti, key=lambda x: (x[0] != 'generale', int(x[0]) if x[0].isdigit() else 0))
+
+    @staticmethod
+    def chiedi(vue, scelti, da, a):
+        """Le ore da `da` ad `a` (escluso) dei canali scelti: {canale:
+        {inizio dell'ora: kWh}}. Il cloud da' anche l'ora che comincia ad `a`."""
+        import datetime
+        from pyemvue.enums import Scale, Unit
+        utc = datetime.timezone.utc
+        letti = {}
+        for chiave, canale in scelti:
+            uso, primo = vue.get_chart_usage(canale, datetime.datetime.fromtimestamp(da, utc),
+                                             datetime.datetime.fromtimestamp(a, utc),
+                                             scale=Scale.HOUR.value, unit=Unit.KWH.value)
+            ore = letti.setdefault(chiave, {})
+            if not uso or primo is None:
+                continue
+            t0 = int(primo.timestamp() // 3600 * 3600)
+            for i, valore in enumerate(uso):
+                t = t0 + 3600 * i
+                if valore is not None and da <= t < a:
+                    ore[t] = valore
+        return letti
+
+    def scrivi(self, mese, da, a, letti):
+        """Mette nel file del mese le ore lette fra `da` e `a` (solo quelle del
+        mese: un'ora che il cloud non da' resta com'era) e rifa' i giorni
+        toccati; "fino" va avanti se il tratto chiesto si attacca a quello che
+        c'era. Ritorna i giorni toccati."""
+        m0, m1 = inizio_mese(mese), inizio_mese(mese, 1)
+        da, a = max(da, m0), min(a, m1)
+        dati = self.leggi(mese)
+        toccati = set()
+        for chiave, valori in letti.items():
+            for t, kwh in valori.items():
+                if not da <= t < a:
+                    continue
+                giorno = giorno_di(t)
+                lista = dati['ore'].setdefault(giorno, {}).setdefault(chiave, [None] * ore_del_giorno(giorno))
+                h = int((t - mezzanotte_di(giorno)) // 3600)
+                if 0 <= h < len(lista):
+                    lista[h] = round(kwh * 1000)
+                    toccati.add(giorno)
+        for giorno in toccati:
+            dati['ore'][giorno], dati['giorni'][giorno] = riassumi_ore(dati['ore'][giorno], giorno)
+        fino = dati.get('fino', m0)
+        if da <= fino:
+            dati['fino'] = max(fino, a)
+        scrivi_compatto(os.path.join(self.cartella, mese + '.json'), dati)
+        return toccati
+
+    def lavora(self, vue, canali, adesso, scadenza, orologio=time.time):
+        """Le ore recenti, se e' finita un'ora nuova, poi la copia dei mesi
+        finche' c'e' tempo. Un errore si scrive e si riprova fra un quarto
+        d'ora, senza fermare il giro."""
+        if adesso < self.pausa_fino:
+            return
+        try:
+            fine = int((adesso - MARGINE_ORA_S) // 3600 * 3600)
+            if fine > self.ultima_ora:
+                da = int(mezzanotte(adesso, -RECENTI_GIORNI))
+                letti = self.chiedi(vue, self.da_chiedere(canali), da, fine)
+                for mese in sorted({mese_di(da), mese_di(fine - 1)}):
+                    self.scrivi(mese, da, fine, letti)
+                self.ultima_ora = fine
+            while orologio() < scadenza:
+                mese = self.prossimo_mese(adesso)
+                if mese is None:
+                    break
+                self.copia_mese(vue, canali, mese, adesso)
+        except Exception as e:
+            log(f'Ore dal cloud: {type(e).__name__}: {e}. Riprovo fra {ATTESA_MAX_S // 60} minuti.')
+            self.pausa_fino = adesso + ATTESA_MAX_S
+
+    def prossimo_mese(self, adesso):
+        """Il mese piu' recente di cui mancano ore prima di quelle recenti
+        (None: la copia e' finita, o arrivata ai mesi vuoti)."""
+        recenti = mezzanotte(adesso, -RECENTI_GIORNI)
+        primo = self.stato.get('primo_giorno')
+        vuoti = set(self.stato.get('vuoti') or [])
+        mese, di_fila = mese_di(adesso), 0
+        while not (primo and mese < primo[:7]):
+            if mese in vuoti:
+                di_fila += 1
+                if di_fila >= MESI_VUOTI_PER_FINIRE:
+                    if not primo:
+                        self.finisci(mese_di(inizio_mese(mese, di_fila)))
+                    return None
+            else:
+                di_fila = 0
+                if mese not in self.fatti:
+                    m0, m1 = inizio_mese(mese), inizio_mese(mese, 1)
+                    fino = self.leggi(mese).get('fino', m0)
+                    if fino < min(m1, recenti):
+                        return mese
+                    if fino >= m1:
+                        self.fatti.add(mese)
+            mese = mese_di(inizio_mese(mese, -1))
+        return None
+
+    def copia_mese(self, vue, canali, mese, adesso):
+        """Un mese intero (o fino all'ultima ora finita), prima il generale: se
+        in un mese passato non ha niente, il mese e' vuoto e il resto non si
+        chiede."""
+        m0, m1 = inizio_mese(mese), inizio_mese(mese, 1)
+        a = min(m1, int((adesso - MARGINE_ORA_S) // 3600 * 3600))
+        scelti = self.da_chiedere(canali)
+        letti = self.chiedi(vue, scelti[:1], m0, a)
+        if not letti.get('generale') and m1 <= adesso:
+            self.stato['vuoti'] = sorted(set(self.stato.get('vuoti') or []) | {mese})
+            scrivi_json(self.percorso_stato, self.stato)
+            log(f'Ore dal cloud: {mese[5:]}/{mese[:4]} non ha dati.')
+            return
+        if letti.get('generale'):
+            letti.update(self.chiedi(vue, scelti[1:], m0, a))
+        giorni = self.scrivi(mese, m0, a, letti)
+        if a >= m1:
+            self.fatti.add(mese)
+        log(f'Ore dal cloud: copiato {mese[5:]}/{mese[:4]} ({len(giorni)} giorni).')
+
+    def finisci(self, mese):
+        """La copia e' arrivata ai mesi vuoti: il primo giorno coi dati e' nel
+        mese dopo l'ultimo vuoto."""
+        giorni = self.leggi(mese)['giorni']
+        coi_dati = sorted(g for g, r in giorni.items() if isinstance(r, dict) and r.get('generale'))
+        self.stato['primo_giorno'] = coi_dati[0] if coi_dati else mese + '-01'
+        scrivi_json(self.percorso_stato, self.stato)
+        p = self.stato['primo_giorno']
+        log(f'Ore dal cloud: il Vue ha dati dal {p[8:]}/{p[5:7]}/{p[:4]}, copiato tutto.')
 
 
 def attesa_giro(adesso):
@@ -493,16 +781,18 @@ def main():
     return 0
 
 
-def aggiorna_storia(storia, vue, canali, minuto, istante, recupero):
-    """Lo storico non deve mai fermare il resto: un errore qui si scrive nel
-    journal e basta, il buco lo riempie il recupero al prossimo accesso."""
+def aggiorna_storia(storia, minuto, istante, controlla):
+    """Il minuto appena letto nello storico e, se controlla (all'avvio, dopo
+    un errore e ogni ora), i minuti che mancano da recuperare. Lo storico non
+    deve mai fermare il resto: un errore qui si scrive nel journal e basta, il
+    buco lo riempie il recupero al controllo dopo."""
     try:
-        storia.pulisci(istante)
+        storia.scorri(istante)
         t = minuto_di(istante)
         if t is not None:
             storia.aggiungi({t: per_storia(minuto)})
-        if recupero:
-            recupera_mancanti(vue, canali, storia, time.time())
+        if controlla:
+            storia.prepara_recupero(time.time())
     except Exception as e:
         log(f'Storico: {type(e).__name__}: {e}')
 
@@ -518,7 +808,13 @@ def giro(email, password, mqtt, Scale):
     except OSError as e:            # i grafici non ci saranno, il resto si'
         log(f'Storico non disponibile: {e}')
         storia = None
+    try:
+        ore = Ore()
+    except OSError as e:            # niente grafici lunghi, il resto si'
+        log(f'Ore dal cloud non disponibili: {e}')
+        ore = None
     da_recuperare = False
+    prossimo_controllo = 0.0        # dei minuti mancanti
     while True:
         inizio = time.time()
         try:
@@ -542,8 +838,12 @@ def giro(email, password, mqtt, Scale):
                 log('Emporia risponde di nuovo.')
             attesa = INTERVALLO_S
             if storia is not None:
-                aggiorna_storia(storia, vue, canali, minuto, istante or time.time(), da_recuperare)
-                da_recuperare = False
+                controlla = da_recuperare or time.time() >= prossimo_controllo
+                aggiorna_storia(storia, minuto, istante or time.time(), controlla)
+                if controlla:
+                    prossimo_controllo = time.time() + RICONTROLLA_MINUTI_S
+            da_recuperare = False
+            lavora_storico(storia, ore, vue, canali, inizio + LAVORO_STORICO_S)
         except Exception as e:      # rete, cloud, credenziali: si riprova, piu' piano
             messaggio = f'{type(e).__name__}: {e}'
             log(f'Errore: {messaggio}. Riprovo fra {attesa} s.')

@@ -1729,8 +1729,15 @@ def api_emporia():
     dati.update(success=True, attivo=bool(dati), adesso=time.time())
     return jsonify(dati)
 
-# Grafici di /circuiti: (durata, passo dei punti). 'oggi' va da mezzanotte.
-PERIODI_EMPORIA = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300)}
+# Grafici di /circuiti, come /riscaldamento: (durata, passo dei punti). 'oggi'
+# (un giorno) va da mezzanotte, '7g' dalla mezzanotte di 6 giorni fa: dallo
+# storico al minuto. '30g', 'anno' e 'tutto' (durata in giorni) vengono dalle
+# ore che emporia.py copia dal cloud: medie di ogni ora per 30 giorni, i kWh
+# di ogni giorno per un anno e per tutto (dal 14/9/2022).
+PERIODI_EMPORIA = {'1h': (3600, 60), '6h': (6 * 3600, 60), 'oggi': (None, 300), '7g': (7 * 86400, 1800),
+                   '30g': (30, 3600), 'anno': (365, 86400), 'tutto': (None, 86400)}
+PERIODI_LUNGHI_EMPORIA = ('30g', 'anno', 'tutto')
+GIORNI_EMPORIA = {'oggi': 1, '7g': 7, '30g': 30, 'anno': 365}   # si sfogliano tanti giorni per volta
 RITARDO_EMPORIA_S = 120     # l'ultimo minuto completo nel cloud e' di due minuti fa
 _storie = {}                # percorso -> ((mtime, dimensione), {minuto: {canale: valore}})
 
@@ -1760,7 +1767,7 @@ def leggi_storia_giorno(cartella, giorno, campo):
                     continue
     except OSError:
         return {}
-    if len(_storie) >= 12:      # 2 giorni di Emporia e 8 di riscaldamento
+    if len(_storie) >= 18:      # 8 giorni di Emporia e 8 di riscaldamento
         _storie.clear()
     _storie[percorso] = (firma, minuti)
     return minuti
@@ -1780,70 +1787,238 @@ def valore_emporia(valori, canale):
     v = valori.get(canale)
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
-def storia_emporia(canale, periodo, dati=None, adesso=None):
-    """Un canale in un periodo, pronto per il grafico: punti [inizio, W] (W
-    None dove manca il dato), al minuto per 1 e 6 ore, a medie di 5 minuti per
-    oggi. Le statistiche usano sempre i minuti. Per oggi i kWh sono quelli di
-    Emporia (gli stessi dell'elenco), se ci sono."""
-    adesso = time.time() if adesso is None else adesso
-    dati = dati or {}
+def cartella_ore_emporia():
+    return os.path.join(DIR_EMPORIA_STORIA, 'riassunti')
+
+def stato_copia_emporia():
+    """(primo giorno, copia in corso) delle ore che emporia.py copia dal
+    cloud. Finche' la copia va, il primo giorno e' il piu' vecchio copiato."""
+    cartella = cartella_ore_emporia()
+    stato = leggi_json(os.path.join(cartella, 'copia.json'), {})
+    primo = stato.get('primo_giorno') if isinstance(stato, dict) else None
+    if giorno_valido(primo):
+        return primo, False
+    try:
+        mesi = sorted(n[:-5] for n in os.listdir(cartella) if n.endswith('.json') and len(n) == 12)
+    except OSError:
+        mesi = []
+    for mese in mesi:
+        giorni = leggi_riassunti_mese(mese, 'giorni', cartella)
+        coi_dati = sorted(g for g, r in giorni.items() if isinstance(r, dict) and r.get('generale'))
+        if coi_dati:
+            return coi_dati[0], True
+    return None, True
+
+def nome_emporia(canale, dati):
+    """Il nome di un canale e la sua voce in emporia.json (per i kWh di oggi)."""
+    nome = {'generale': 'Generale', 'altro': 'Non misurati', 'circuiti': 'I 16 circuiti'}.get(canale)
+    circuiti = [c for c in (dati or {}).get('circuiti') or [] if isinstance(c, dict)]
+    voce = {'generale': (dati or {}).get('generale'), 'altro': (dati or {}).get('non_misurato')}.get(canale)
+    for c in circuiti:
+        if c.get('canale') == canale:
+            nome, voce = c.get('nome'), c
+    if canale == 'circuiti':
+        kwh = [c.get('kwh_oggi') for c in circuiti]
+        voce = {'kwh_oggi': round(sum(kwh), 3)} if kwh and all(numero_vero(k) for k in kwh) else None
+    return nome or f'Circuito {canale}', voce
+
+def giorni_emporia(primo, ultimo, parte):
+    """I riassunti di emporia.py dal giorno primo al giorno ultimo: 'giorni'
+    ({giorno: {canale: riassunto}}) o 'ore' ({giorno: {canale: [W...]}})."""
+    cartella, tutti = cartella_ore_emporia(), {}
+    for mese in mesi_tra(primo, ultimo):
+        tutti.update(leggi_riassunti_mese(mese, parte, cartella))
+    return {g: v for g, v in tutti.items() if primo <= g <= ultimo and isinstance(v, dict)}
+
+def giorno_emporia(riassunto, canale):
+    """Il riassunto di un giorno di un canale: kWh, ore col dato e l'ora di
+    piu' consumo. Un circuito che non ha il dato in un giorno in cui il
+    generale ce l'ha era fermo (Emporia lascia vuoti i circuiti a 0 W)."""
+    r, generale = riassunto.get(canale), riassunto.get('generale')
+    if not isinstance(r, dict) or not numero_vero(r.get('kwh')):
+        if canale.isdigit() and isinstance(generale, dict) and numero_vero(generale.get('n')):
+            return {'kwh': 0.0, 'n': generale['n'], 'hi': None, 'thi': None}
+        return None
+    if canale.isdigit() and isinstance(generale, dict) and numero_vero(generale.get('n')):
+        r = dict(r, n=generale['n'])     # la media sulle ore in cui c'era il generale
+    return r
+
+def ore_emporia(canale, ore_giorno, giorno):
+    """[(inizio dell'ora, W)] di un giorno; per un circuito 0 dove manca ma il
+    generale c'e' (vedi giorno_emporia)."""
+    valori, generale = ore_giorno.get(canale), ore_giorno.get('generale')
+    valori = valori if isinstance(valori, list) else []
+    generale = generale if isinstance(generale, list) else []
+    m = mezzanotte_di(giorno)
+    out = []
+    for i in range(max(len(valori), len(generale) if canale.isdigit() else 0)):
+        w = valori[i] if i < len(valori) else None
+        if not numero_vero(w) and canale.isdigit() and i < len(generale) and numero_vero(generale[i]):
+            w = 0
+        if numero_vero(w):
+            out.append((m + 3600 * i, w))
+    return out
+
+def kwh_giorni_emporia(canale, giorni, dati, oggi):
+    """I kWh di un canale in quei giorni dai riassunti delle ore, oggi da
+    Emporia (gli stessi dell'elenco). None se ne manca uno."""
+    riassunti = giorni_emporia(min(giorni), max(giorni), 'giorni') if giorni else {}
+    totale = 0.0
+    for g in giorni:
+        if g == oggi:
+            voce = nome_emporia(canale, dati)[1]
+            kwh = voce.get('kwh_oggi') if isinstance(voce, dict) else None
+        else:
+            r = giorno_emporia(riassunti.get(g) or {}, canale)
+            kwh = r.get('kwh') if r else None
+        if not numero_vero(kwh):
+            return None
+        totale += kwh
+    return round(totale, 3)
+
+def statistiche_potenza(validi, fine):
+    """adesso, media, minimo e picco (con l'ora) dei punti [(t, W)] validi."""
+    stat = {'adesso_w': None, 'media_w': None, 'minimo_w': None, 'minimo_t': None, 'picco_w': None, 'picco_t': None}
+    if validi:
+        if validi[-1][0] >= fine:
+            stat['adesso_w'] = validi[-1][1]
+        stat['media_w'] = round(sum(w for _, w in validi) / len(validi))
+        stat['minimo_t'], stat['minimo_w'] = min(validi, key=lambda x: x[1])
+        stat['picco_t'], stat['picco_w'] = max(validi, key=lambda x: x[1])
+    return stat
+
+def storia_emporia_breve(canale, periodo, dati, adesso, passato, ultimo_giorno):
+    """1 ora, 6 ore, un giorno, 7 giorni: dallo storico al minuto, punti [inizio,
+    W] al minuto per 1 e 6 ore, medie di 5 e 30 minuti per giorno e 7 giorni
+    (W None dove manca il dato). Le statistiche usano sempre i minuti. Un
+    giorno o 7 giorni di prima che ci fosse lo storico al minuto vengono
+    dalle ore (passo 3600). I kWh del giorno e dei 7 giorni sono quelli di
+    Emporia (le ore del cloud, oggi gli stessi dell'elenco), se ci sono."""
     durata, passo = PERIODI_EMPORIA[periodo]
-    ultimo = int(adesso // 60 * 60 - RITARDO_EMPORIA_S)
-    oggi = mezzanotte_locale(adesso)
-    minuti = dict(leggi_storia_emporia(time.strftime('%Y-%m-%d', time.localtime(oggi - 3600))))
-    minuti.update(leggi_storia_emporia(time.strftime('%Y-%m-%d', time.localtime(oggi))))
+    oggi = giorno_locale(adesso)
+    riferimento = mezzanotte_locale(mezzanotte_di(ultimo_giorno), 1) - 1 if passato else adesso
+    ultimo = int(riferimento // 60 * 60 - (0 if passato else RITARDO_EMPORIA_S))
+    n_giorni = 7 if periodo == '7g' else 2
+    minuti = {}
+    for g in range(n_giorni - 1, -1, -1):
+        minuti.update(leggi_storia_emporia(giorno_locale(mezzanotte_locale(riferimento, -g))))
     # l'ultimo minuto scritto: fra :00 e :15 il minuto nuovo non c'e' ancora
     scritti = [t for t in minuti if t <= ultimo and valore_emporia(minuti[t], canale) is not None]
     fine = max(scritti) if scritti and max(scritti) > ultimo - 600 else ultimo
     if periodo == 'oggi':
-        inizio, asse = int(oggi), int(mezzanotte_locale(adesso, 1))
+        inizio, asse = int(mezzanotte_locale(riferimento)), int(mezzanotte_locale(riferimento, 1))
+    elif periodo == '7g':
+        inizio, asse = int(mezzanotte_locale(riferimento, -6)), int(mezzanotte_locale(riferimento, 1))
     else:
         inizio, asse = fine - durata + 60, fine
     serie = [(t, valore_emporia(minuti.get(t, {}), canale)) for t in range(inizio, fine + 1, 60)]
-    if passo == 60:
+    validi = [(t, w) for t, w in serie if w is not None]
+    giorni = [giorno_locale(mezzanotte_locale(inizio, i)) for i in range(round((asse - inizio) / 86400))]
+    if not validi and periodo in ('oggi', '7g'):
+        # niente minuti: dalle ore del cloud, una media per ora
+        passo, ore = 3600, giorni_emporia(giorni[0], giorni[-1], 'ore')
+        validi = [p for g in giorni for p in ore_emporia(canale, ore.get(g) or {}, g) if inizio <= p[0] <= fine]
+        presenti = dict(validi)
+        punti = [[t, presenti.get(t)] for t in range(inizio, asse, 3600) if t <= fine]
+        minuti_validi, attesi = 60 * len(validi), 60 * len(punti)
+    elif passo == 60:
         punti = [[t, w] for t, w in serie]
+        minuti_validi, attesi = len(validi), len(serie)
     else:
         gruppi = {}
         for t, w in serie:
             gruppi.setdefault(inizio + (t - inizio) // passo * passo, []).append(w)
         punti = []
         for t, ws in sorted(gruppi.items()):
-            validi = [w for w in ws if w is not None]
-            punti.append([t, round(sum(validi) / len(validi)) if validi else None])
-    validi = [(t, w) for t, w in serie if w is not None]
-    stat = {'minuti': len(validi), 'minuti_attesi': len(serie), 'adesso_w': serie[-1][1] if serie else None,
-            'media_w': None, 'picco_w': None, 'picco_t': None,
-            'kwh': round(sum(w for _, w in validi) / 60000, 3) if validi else None}
-    if validi:
-        stat['media_w'] = round(sum(w for _, w in validi) / len(validi))
-        stat['picco_t'], stat['picco_w'] = max(validi, key=lambda x: x[1])
-    nome = {'generale': 'Generale', 'altro': 'Non misurati', 'circuiti': 'I 16 circuiti'}.get(canale)
-    circuiti = [c for c in dati.get('circuiti') or [] if isinstance(c, dict)]
-    voce = {'generale': dati.get('generale'), 'altro': dati.get('non_misurato')}.get(canale)
-    for c in circuiti:
-        if c.get('canale') == canale:
-            nome, voce = c.get('nome'), c
-    if periodo == 'oggi':
-        if canale == 'circuiti':
-            kwh_oggi = [c.get('kwh_oggi') for c in circuiti]
-            if kwh_oggi and all(isinstance(k, (int, float)) for k in kwh_oggi):
-                stat['kwh'] = round(sum(kwh_oggi), 3)
-        elif isinstance(voce, dict) and isinstance(voce.get('kwh_oggi'), (int, float)):
-            stat['kwh'] = voce['kwh_oggi']
-    return {'canale': canale, 'nome': nome or f'Circuito {canale}', 'periodo': periodo, 'passo': passo,
-            'inizio': inizio, 'fine': asse, 'ultimo': fine, 'punti': punti, 'statistiche': stat}
+            buoni = [w for w in ws if w is not None]
+            punti.append([t, round(sum(buoni) / len(buoni)) if buoni else None])
+        minuti_validi, attesi = len(validi), len(serie)
+    stat = statistiche_potenza(validi, fine if passo < 3600 else float('inf'))   # dalle ore: niente "adesso"
+    if passato:
+        stat['adesso_w'] = None
+    stat.update(minuti=minuti_validi, minuti_attesi=attesi,
+                kwh=round(sum(w for _, w in validi) * (passo if passo == 3600 else 60) / 3600000, 3) if validi else None)
+    if periodo in ('oggi', '7g'):
+        kwh = kwh_giorni_emporia(canale, [g for g in giorni if g <= oggi], dati, oggi)
+        if kwh is not None:
+            stat['kwh'] = kwh
+    return {'passo': passo, 'inizio': inizio, 'fine': asse, 'ultimo': fine, 'punti': punti,
+            'statistiche': stat, 'unita': 'W', 'mancano_giorni': 0}
+
+def storia_emporia_lunga(canale, periodo, adesso, ultimo_giorno, primo_giorno):
+    """30 giorni (la media di ogni ora, in W), un anno e tutto (i kWh di ogni
+    giorno, a colonne), fino al giorno ultimo_giorno, dalle ore che
+    emporia.py copia dal cloud. Statistiche: kWh del periodo, media al
+    giorno, il giorno di piu' consumo, la potenza media e l'ora di punta."""
+    giorni_n, passo = PERIODI_EMPORIA[periodo]
+    oggi = giorno_locale(adesso)
+    if periodo == 'tutto':
+        primo = min(primo_giorno or ultimo_giorno, ultimo_giorno)
+    else:
+        primo = giorno_locale(mezzanotte_locale(mezzanotte_di(ultimo_giorno), -(giorni_n - 1)))
+    inizio, asse = mezzanotte_di(primo), int(mezzanotte_locale(mezzanotte_di(ultimo_giorno), 1))
+    riassunti = giorni_emporia(primo, ultimo_giorno, 'giorni')
+    per_giorno = [(g, r) for g in sorted(riassunti) if (r := giorno_emporia(riassunti[g], canale))]
+    if passo == 3600:
+        ore = giorni_emporia(primo, ultimo_giorno, 'ore')
+        punti = con_buchi([p for g, _ in per_giorno for p in ore_emporia(canale, ore.get(g) or {}, g)], 3600)
+    else:
+        punti = con_buchi([(mezzanotte_di(g), r['kwh']) for g, r in per_giorno], BUCO_GIORNI_S)
+    stat = {'kwh': None, 'kwh_giorno': None, 'giorno_max_kwh': None, 'giorno_max_t': None,
+            'media_w': None, 'picco_w': None, 'picco_t': None, 'giorni': len(per_giorno)}
+    if per_giorno:
+        totale = sum(r['kwh'] for _, r in per_giorno)
+        ore_coperte = sum(r.get('n') or 0 for _, r in per_giorno)
+        g_max, r_max = max(per_giorno, key=lambda x: x[1]['kwh'])
+        stat.update(kwh=round(totale, 3), kwh_giorno=round(totale / len(per_giorno), 3),
+                    giorno_max_kwh=r_max['kwh'], giorno_max_t=mezzanotte_di(g_max),
+                    media_w=round(totale * 1000 / ore_coperte) if ore_coperte else None)
+        punte = [r for _, r in per_giorno if numero_vero(r.get('hi')) and numero_vero(r.get('thi'))]
+        if punte:
+            punta = max(punte, key=lambda r: r['hi'])
+            stat['picco_w'], stat['picco_t'] = punta['hi'], punta['thi']
+    coperti = {g for g, _ in per_giorno}
+    attesi = [g for g in (giorno_locale(mezzanotte_locale(inizio, i)) for i in range(round((asse - inizio) / 86400)))
+              if g <= min(ultimo_giorno, oggi) and (not primo_giorno or g >= primo_giorno)]
+    ultimi = [p[0] for p in punti if p[1] is not None]
+    return {'passo': passo, 'inizio': inizio, 'fine': asse, 'ultimo': max(ultimi) if ultimi else inizio,
+            'punti': punti, 'statistiche': stat, 'unita': 'kWh' if passo == 86400 else 'W',
+            'mancano_giorni': len([g for g in attesi if g not in coperti])}
+
+def storia_emporia(canale, periodo, dati=None, adesso=None, fine_giorno=None):
+    """Un canale in un periodo, pronto per il grafico, come /riscaldamento:
+    1 ora, 6 ore, un giorno e 7 giorni dallo storico al minuto (vedi
+    storia_emporia_breve), 30 giorni, un anno e tutto dalle ore del cloud
+    (vedi storia_emporia_lunga). fine_giorno 'AAAA-MM-GG': per sfogliare il
+    passato, l'ultimo giorno di giorno, 7 giorni, 30 giorni e anno; senza, o
+    da oggi in poi, il periodo arriva ad adesso."""
+    adesso = time.time() if adesso is None else adesso
+    dati = dati or {}
+    oggi = giorno_locale(adesso)
+    passato = periodo in GIORNI_EMPORIA and bool(fine_giorno) and fine_giorno < oggi
+    ultimo_giorno = fine_giorno if passato else oggi
+    primo, copia = stato_copia_emporia()
+    if periodo in PERIODI_LUNGHI_EMPORIA:
+        risposta = storia_emporia_lunga(canale, periodo, adesso, ultimo_giorno, primo)
+    else:
+        risposta = storia_emporia_breve(canale, periodo, dati, adesso, passato, ultimo_giorno)
+    risposta.update(canale=canale, nome=nome_emporia(canale, dati)[0], periodo=periodo, passato=passato,
+                    giorno_fine=ultimo_giorno, primo_giorno=primo, copia_in_corso=copia)
+    return risposta
 
 @app.route('/api/emporia/storia')
 def api_emporia_storia():
     """Il grafico di un circuito (o generale, non misurati, somma dei
-    circuiti) nell'ultima ora, nelle ultime 6 ore o da mezzanotte. Legge lo
-    storico che scrive emporia.py: qui niente cloud."""
+    circuiti) nell'ultima ora, nelle ultime 6 ore, in un giorno, in 7 o 30
+    giorni, in un anno o in tutto lo storico; fine=AAAA-MM-GG per sfogliare il
+    passato. Legge lo storico e le ore che scrive emporia.py: qui niente cloud."""
     canale = request.args.get('canale', '')
     periodo = request.args.get('periodo', '1h')
+    fine = request.args.get('fine') or None
     canale_valido = canale in ('generale', 'altro', 'circuiti') or (canale.isdigit() and len(canale) <= 2)
-    if periodo not in PERIODI_EMPORIA or not canale_valido:
-        return jsonify(success=False, error='canale o periodo non validi'), 400
-    risposta = storia_emporia(canale, periodo, leggi_json(FILE_EMPORIA, {}))
+    if periodo not in PERIODI_EMPORIA or not canale_valido or (fine is not None and not giorno_valido(fine)):
+        return jsonify(success=False, error='canale, periodo o giorno non validi'), 400
+    risposta = storia_emporia(canale, periodo, leggi_json(FILE_EMPORIA, {}), fine_giorno=fine)
     risposta.update(success=True, adesso=time.time())
     return jsonify(risposta)
 
@@ -1916,12 +2091,14 @@ def copia_storico_in_corso():
     except (OSError, ValueError, AttributeError):
         return True
 
-def leggi_riassunti_mese(mese, parte):
+def leggi_riassunti_mese(mese, parte, cartella=None):
     """Una parte del riassunto di un mese ('AAAA-MM') scritto da
-    riscaldamento.py: 'giorni' (le statistiche di ogni giorno) o 'ore' (le
-    medie di ogni ora). Si rilegge solo se il file e' cambiato; in memoria
-    resta solo la parte chiesta, e le ore di pochi mesi."""
-    percorso = os.path.join(DIR_RISCALDAMENTO_STORIA, 'riassunti', mese + '.json')
+    riscaldamento.py (o, con cartella, da emporia.py): 'giorni' (le
+    statistiche di ogni giorno) o 'ore' (le medie di ogni ora). Si rilegge
+    solo se il file e' cambiato; in memoria resta solo la parte chiesta, e le
+    ore di pochi mesi."""
+    cartella = cartella or os.path.join(DIR_RISCALDAMENTO_STORIA, 'riassunti')
+    percorso = os.path.join(cartella, mese + '.json')
     try:
         st = os.stat(percorso)
     except OSError:
@@ -1938,7 +2115,7 @@ def leggi_riassunti_mese(mese, parte):
     if not isinstance(dati, dict):
         return {}
     ore = [k for k in _riassunti if k[1] == 'ore']
-    if parte == 'ore' and len(ore) >= 3:         # 30 giorni: al massimo due mesi
+    if parte == 'ore' and len(ore) >= 4:         # 30 giorni: due mesi qui e due in /circuiti
         for k in ore:
             del _riassunti[k]
     _riassunti[(percorso, parte)] = (firma, dati)

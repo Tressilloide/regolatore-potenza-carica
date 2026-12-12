@@ -35,6 +35,23 @@ class Orologio:
         return self.t
 
 
+class ora_italiana:
+    """Dentro il with si conta in ora italiana, come i servizi (giorni e cambio d'ora)."""
+
+    def __enter__(self):
+        self.tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'Europe/Rome'
+        time.tzset()
+        return self
+
+    def __exit__(self, *_):
+        if self.tz is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = self.tz
+        time.tzset()
+
+
 def config_base(**altro):
     cfg = {'POTENZA_PRELEVABILE': 1000, 'LIMITE_CONTATORE': 6600, 'MARGINE_CONTATORE': 300,
            'MODALITA': 'misto', 'MONOFASE_MIN_POWER': 1380, 'MONOFASE_MAX_POWER': 7360,
@@ -813,17 +830,17 @@ class TestEmporia(unittest.TestCase):
         self.assertEqual(emporia.attesa_giro(minuto + 15), 60)
 
     def test_storia_su_file(self):
-        with tempfile.TemporaryDirectory() as cartella:
+        with ora_italiana(), tempfile.TemporaryDirectory() as cartella:
             file_di = lambda giorno: os.path.join(cartella, giorno + '.jsonl')
             adesso = time.mktime((2026, 11, 28, 18, 30, 15, 0, 0, -1))
-            with open(file_di('2026-11-20'), 'w') as f:
+            with open(file_di('2026-11-20'), 'w') as f:          # fuori dalla finestra di 7 giorni
                 f.write('{"t": 1, "w": {}}\n')
             t_ieri = int(time.mktime((2026, 11, 27, 23, 0, 0, 0, 0, -1)))
             with open(file_di('2026-11-27'), 'w') as f:      # l'ultima riga lasciata a meta'
                 f.write(json.dumps({'t': t_ieri, 'w': {'1': 5}}) + '\n{"t": 17')
             s = emporia.Storia(cartella, adesso=adesso)
-            self.assertFalse(os.path.exists(file_di('2026-11-20')))      # tiene solo oggi e ieri
-            self.assertEqual(s.minuti, {t_ieri})
+            self.assertTrue(os.path.exists(file_di('2026-11-20')))       # i file restano per sempre
+            self.assertEqual(s.minuti, {t_ieri})                         # in memoria solo la finestra
             t = emporia.minuto_di(adesso)
             self.assertEqual(s.aggiungi({t: {'generale': 3000}, t - 60: {}}), 1)   # un minuto vuoto non si scrive
             self.assertEqual(s.aggiungi({t: {'generale': 1}}), 0)                  # gia' scritto
@@ -833,18 +850,81 @@ class TestEmporia(unittest.TestCase):
             with open(file_di('2026-11-27')) as f:
                 righe = f.read().splitlines()
             self.assertEqual(json.loads(righe[-1]), {'t': t_ieri + 60, 'w': {'1': 6}})
-            # mancano i minuti da mezzanotte, tranne quello scritto
+            # mancano i minuti dalla mezzanotte di 6 giorni fa, tranne quelli scritti
             mancano = s.mancanti(adesso)
-            self.assertEqual(mancano[0], int(time.mktime((2026, 11, 28, 0, 0, 0, 0, 0, -1))))
-            self.assertEqual(mancano[-1], t - 60)
-            self.assertNotIn(t, mancano)
-            # all'una di notte servono le 6 ore indietro: da ieri sera
-            notte = time.mktime((2026, 11, 29, 1, 0, 15, 0, 0, -1))
-            self.assertEqual(s.mancanti(notte)[0], int(time.mktime((2026, 11, 28, 19, 0, 0, 0, 0, -1))))
-            s.pulisci(time.mktime((2026, 11, 29, 0, 5, 0, 0, 0, -1)))
-            self.assertFalse(os.path.exists(file_di('2026-11-27')))
-            self.assertTrue(os.path.exists(file_di('2026-11-28')))
+            inizio = int(time.mktime((2026, 11, 22, 0, 0, 0, 0, 0, -1)))
+            self.assertEqual((mancano[0], mancano[-1]), (inizio, t - 60))
+            self.assertEqual(len(mancano), (t - inizio) // 60 + 1 - 3)
+            self.assertNotIn(t_ieri, mancano)
+            # alle 23:30 quella mezzanotte e' gia' oltre i minuti che il cloud ha ancora
+            tardi = time.mktime((2026, 11, 28, 23, 30, 15, 0, 0, -1))
+            self.assertEqual(s.mancanti(tardi)[0], int(time.mktime((2026, 11, 22, 0, 30, 0, 0, 0, -1))))
+            # al cambio di giorno la finestra va avanti: i minuti vecchi escono dalla memoria, i file restano
+            s.scorri(time.mktime((2026, 12, 4, 0, 5, 0, 0, 0, -1)))
+            self.assertTrue(os.path.exists(file_di('2026-11-27')))
             self.assertEqual(s.minuti, {t})
+
+    def test_recupero_a_pezzi(self):
+        h = 3600
+        # dal pezzo piu' recente; ognuno entro 12 ore, quanti che siano i buchi dentro
+        self.assertEqual(emporia.pezzi([0, 60, 120, 5 * h, 13 * h, 13 * h + 60, 30 * h]),
+                         [(30 * h, 30 * h), (5 * h, 13 * h + 60), (0, 120)])
+        self.assertEqual(emporia.pezzi([]), [])
+        with ora_italiana(), tempfile.TemporaryDirectory() as cartella, mock.patch.object(emporia, 'log') as log:
+            adesso = time.mktime((2026, 12, 12, 20, 30, 15, 0, 0, -1))
+            fine = int(adesso // 60 * 60 - 120)
+            s = emporia.Storia(cartella, adesso=adesso)
+            s.aggiungi({fine: {'generale': 1}})
+            n = s.prepara_recupero(adesso)
+            self.assertEqual(n, (fine - int(time.mktime((2026, 12, 6, 0, 0, 0, 0, 0, -1)))) // 60)
+            self.assertEqual(s.coda[0], (fine - 12 * h, fine - 60))      # le ultime 12 ore per prime
+            self.assertEqual(len(s.coda), 14)
+            # il cloud non ha le ultime 2 ore (potrebbero ancora arrivare) ne' 10 minuti di 10 ore fa
+            recenti = set(range(fine - 2 * h, fine, 60))
+            vecchi = set(range(fine - 10 * h, fine - 10 * h + 600, 60))
+            chieste = []
+
+            def finto(vue, canali, inizio, fine_pezzo, adesso_):
+                chieste.append((inizio, fine_pezzo))
+                return {t: {'generale': 5} for t in range(inizio, fine_pezzo + 1, 60) if t not in recenti | vecchi}
+
+            with mock.patch.object(emporia, 'recupera', finto):
+                self.assertEqual(s.recupera_pezzo(None, {}, adesso), 720 - 120 - 10)
+                self.assertTrue(vecchi <= s.chiesti)
+                self.assertNotIn(fine - 60, s.chiesti)
+                log.assert_not_called()
+                while s.coda:
+                    s.recupera_pezzo(None, {}, adesso)
+            self.assertEqual(len(chieste), 14)
+            self.assertIn('su %d mancanti' % n, log.call_args[0][0])
+            self.assertIsNone(s.recupero)
+            # al controllo dopo si richiedono solo i minuti recenti
+            self.assertEqual(s.mancanti(adesso), [t for t in sorted(recenti) if t > adesso - emporia.CHIESTI_DA_S])
+
+    def test_lavoro_dello_storico_a_tempo(self):
+        orologio = Orologio(100.0)
+        fatti = []
+        s = types.SimpleNamespace(coda=[(1, 2), (3, 4), (5, 6)], recupero=[3, 1, 0])
+
+        def pezzo(vue, canali, adesso):
+            fatti.append(s.coda.pop(0))
+            orologio.t += 10
+
+        s.recupera_pezzo = pezzo
+        ore = mock.Mock()
+        emporia.lavora_storico(s, ore, 'vue', {}, 115.0, orologio)
+        self.assertEqual(fatti, [(1, 2), (3, 4)])        # alle 120 il tempo del giro e' finito
+        ore.lavora.assert_not_called()
+        orologio.t = 100.0
+        emporia.lavora_storico(s, ore, 'vue', {}, 125.0, orologio)
+        ore.lavora.assert_called_once_with('vue', {}, 110.0, 125.0, orologio)
+        # un errore nel recupero non ferma il giro: la coda si svuota, al controllo dopo si rifa'
+        s.coda = [(7, 8)]
+        s.recupera_pezzo = mock.Mock(side_effect=OSError('rete'))
+        with mock.patch.object(emporia, 'log') as log:
+            emporia.lavora_storico(s, None, 'vue', {}, 1000.0, orologio)
+        self.assertEqual((s.coda, s.recupero), ([], None))
+        self.assertIn('rete', log.call_args[0][0])
 
     def test_recupero_dal_cloud(self):
         valore = lambda v: types.SimpleNamespace(value=v)
@@ -876,6 +956,132 @@ class TestEmporia(unittest.TestCase):
         self.assertEqual(punti[inizio + 60], {'generale': 3000, '1': 600, '2': 300, 'altro': 2100})
         self.assertEqual(punti[inizio], {'generale': 3000, '1': 600, 'altro': 2400})
         self.assertEqual(len(punti), 20 * 60 + 1)
+
+
+class CloudFinto:
+    """get_chart_usage come il cloud: un valore per ogni ora da `da` ad `a`
+    compresa (l'ultima e' quella che comincia ad `a`); None prima che ci
+    fosse il Vue e sempre per il circuito 8 (fermo a 0 W)."""
+    KWH = {'1,2,3': 1.0, '1': 0.25, '2': 0.125, '8': None}
+
+    def __init__(self, dal):
+        self.dal, self.chiamate, self.errore = dal, [], None
+
+    def get_chart_usage(self, canale, da, a, scale, unit):
+        if self.errore:
+            raise self.errore
+        self.chiamate.append((canale, da.timestamp(), a.timestamp(), scale))
+        n = int((a - da).total_seconds() // 3600) + 1
+        t0 = da.timestamp()
+        return [self.KWH[canale] if t0 + 3600 * i >= self.dal else None for i in range(n)], da
+
+
+def enums_finti():
+    valore = lambda v: types.SimpleNamespace(value=v)
+    return types.SimpleNamespace(Scale=types.SimpleNamespace(HOUR=valore('1H'), MINUTE=valore('1MIN')),
+                                 Unit=types.SimpleNamespace(KWH=valore('KilowattHours')))
+
+
+CANALI_FINTI = {(7, '1,2,3'): '1,2,3', (7, '1'): '1', (7, '2'): '2', (7, '8'): '8', (7, 'Balance'): 'Balance'}
+
+
+class TestOreEmporia(unittest.TestCase):
+    """Le ore dal cloud per i grafici lunghi di /circuiti (in ora italiana)."""
+
+    def setUp(self):
+        self.ora = ora_italiana().__enter__()
+        self.cartella = tempfile.TemporaryDirectory()
+        self.log = mock.patch.object(emporia, 'log')
+        self.log.start()
+        self.moduli = mock.patch.dict(sys.modules, {'pyemvue': types.ModuleType('pyemvue'), 'pyemvue.enums': enums_finti()})
+        self.moduli.start()
+
+    def tearDown(self):
+        self.moduli.stop()
+        self.log.stop()
+        self.cartella.cleanup()
+        self.ora.__exit__()
+
+    @staticmethod
+    def t(*data):
+        return time.mktime(tuple(data) + (0,) * (6 - len(data)) + (0, 0, -1))
+
+    def test_ore_di_un_giorno(self):
+        self.assertEqual([emporia.ore_del_giorno(g) for g in ('2026-03-29', '2026-10-25', '2026-12-01')], [23, 25, 24])
+        ore, giorni = emporia.riassumi_ore({'generale': [1000] * 25, '1': [250] * 25, '8': [None] * 25,
+                                           '2': [None] + [125] * 24, 'altro': [7] * 25}, '2026-10-25')
+        self.assertEqual((ore['circuiti'][:2], ore['altro'][:2]), ([250, 375], [750, 625]))
+        self.assertEqual(len(ore['circuiti']), 25)
+        self.assertNotIn('8', giorni)                    # mai un dato: niente riassunto
+        self.assertEqual(giorni['generale'], {'kwh': 25.0, 'n': 25, 'hi': 1000, 'thi': int(self.t(2026, 10, 25))})
+        self.assertEqual(giorni['2']['n'], 24)
+        self.assertEqual(giorni['circuiti']['kwh'], 9.25)     # 25 ore del primo, 24 del secondo
+        # senza circuiti, niente somma ne' "non misurati"
+        self.assertEqual(set(emporia.riassumi_ore({'generale': [1] * 24}, '2026-12-01')[0]), {'generale'})
+
+    def test_copia_dal_cloud(self):
+        cartella = self.cartella.name
+        cloud = CloudFinto(self.t(2026, 10, 14, 11))
+        ore = emporia.Ore(cartella)
+        adesso = self.t(2026, 12, 12, 20, 30)
+        ore.lavora(cloud, CANALI_FINTI, adesso, float('inf'))
+        # le recenti, dicembre, novembre e ottobre (4 canali, mai Balance), settembre e agosto vuoti (solo il generale)
+        self.assertEqual(len(cloud.chiamate), 4 * 4 + 2)
+        self.assertEqual({c[0] for c in cloud.chiamate}, {'1,2,3', '1', '2', '8'})
+        self.assertEqual(cloud.chiamate[0][1:3], (self.t(2026, 12, 10), self.t(2026, 12, 12, 20)))
+        self.assertEqual(cloud.chiamate[4][1:3], (self.t(2026, 12, 1), self.t(2026, 12, 12, 20)))
+        self.assertEqual(cloud.chiamate[16][1:3], (self.t(2026, 9, 1), self.t(2026, 10, 1)))
+        with open(os.path.join(cartella, 'copia.json')) as f:
+            self.assertEqual(json.load(f), {'vuoti': ['2026-08', '2026-09'], 'primo_giorno': '2026-10-14'})
+        with open(os.path.join(cartella, '2026-10.json')) as f:
+            ottobre = json.load(f)
+        self.assertEqual(ottobre['fino'], self.t(2026, 11, 1))
+        self.assertEqual(sorted(ottobre['giorni'])[0], '2026-10-14')
+        self.assertEqual(ottobre['giorni']['2026-10-14']['generale'],
+                         {'kwh': 13.0, 'n': 13, 'hi': 1000, 'thi': int(self.t(2026, 10, 14, 11))})
+        g25 = ottobre['giorni']['2026-10-25']        # il giorno di 25 ore
+        self.assertEqual((g25['generale']['kwh'], g25['circuiti']['kwh'], g25['altro']['kwh']), (25.0, 9.375, 15.625))
+        self.assertNotIn('8', g25)
+        self.assertNotIn('8', ottobre['ore']['2026-10-25'])     # il cloud non ha mai niente
+        with open(os.path.join(cartella, '2026-12.json')) as f:
+            dicembre = json.load(f)
+        self.assertEqual(dicembre['fino'], self.t(2026, 12, 12, 20))
+        self.assertEqual(dicembre['ore']['2026-12-12']['generale'][19:21], [1000, None])   # l'ora in corso no
+        # nella stessa ora non si chiede niente; un'ora dopo solo le recenti
+        cloud.chiamate.clear()
+        ore.lavora(cloud, CANALI_FINTI, adesso + 1800, float('inf'))
+        self.assertEqual(cloud.chiamate, [])
+        ore.lavora(cloud, CANALI_FINTI, adesso + 3000, float('inf'))
+        self.assertEqual(len(cloud.chiamate), 4)
+        # un servizio nuovo dopo 3 giorni fermo: le recenti e di nuovo dicembre; i mesi finiti si leggono una volta
+        cloud.chiamate.clear()
+        dopo = emporia.Ore(cartella)
+        dopo.lavora(cloud, CANALI_FINTI, self.t(2026, 12, 15, 21, 20), float('inf'))
+        self.assertEqual([c[1] for c in cloud.chiamate[::4]], [self.t(2026, 12, 13), self.t(2026, 12, 1)])
+        self.assertEqual(dopo.fatti, {'2026-10', '2026-11'})
+        # un errore: si scrive e si riprova fra un quarto d'ora
+        cloud.errore = OSError('cloud giu')
+        nuovo = emporia.Ore(cartella)
+        nuovo.lavora(cloud, CANALI_FINTI, adesso, float('inf'))
+        self.assertIn('cloud giu', emporia.log.call_args[0][0])
+        cloud.errore, cloud.chiamate = None, []
+        nuovo.lavora(cloud, CANALI_FINTI, adesso + 600, float('inf'))
+        self.assertEqual(cloud.chiamate, [])
+
+    def test_la_copia_si_ferma_col_tempo_del_giro(self):
+        cloud = CloudFinto(self.t(2020, 1, 1))
+        ore = emporia.Ore(self.cartella.name)
+        orologio = Orologio(0.0)
+        chiedi = emporia.Ore.chiedi
+
+        def lento(vue, scelti, da, a):                  # 1 s a richiesta
+            orologio.t += len(scelti)
+            return chiedi(vue, scelti, da, a)
+
+        with mock.patch.object(emporia.Ore, 'chiedi', staticmethod(lento)):
+            ore.lavora(cloud, CANALI_FINTI, self.t(2026, 12, 12, 20, 30), 10.0, orologio)
+        self.assertEqual(len(cloud.chiamate), 4 + 4 + 4)    # le recenti, dicembre e novembre: poi e' tardi
+        self.assertNotIn('primo_giorno', ore.stato)
 
 
 # ---------------------------------------------------------------------------
@@ -1886,6 +2092,99 @@ class TestServizio(unittest.TestCase):
         pagina = client.get('/circuiti').get_data(as_text=True)
         for pezzo in ('id="dialogo"', 'data-canale="generale"', 'chart.umd.min.js'):
             self.assertIn(pezzo, pagina)
+
+    def test_grafico_dei_circuiti_lungo_e_passato(self):
+        with ora_italiana():
+            cartella = os.path.join(self.cartella.name, 'emporia_storia')
+            ora = lambda *d: int(time.mktime(tuple(d) + (0,) * (6 - len(d)) + (0, 0, -1)))
+            adesso = ora(2026, 12, 12, 20, 30, 20)
+            # le ore dal cloud dal 14/10 alle 11 alle 20 di oggi, tranne il 20/11: 1 kWh l'ora sul generale
+            ore = emporia.Ore(os.path.join(cartella, 'riassunti'))
+            letti = {'generale': {}, '1': {}}
+            t = ora(2026, 10, 14, 11)
+            while t < ora(2026, 12, 12, 20):
+                if emporia.giorno_di(t) != '2026-11-20':
+                    letti['generale'][t], letti['1'][t] = 1.0, 0.25
+                t += 3600
+            for mese in ('2026-10', '2026-11', '2026-12'):
+                ore.scrivi(mese, ora(2026, 10, 1), ora(2026, 12, 12, 20), letti)
+            # i minuti di oggi e ieri, per i 7 giorni
+            with open(os.path.join(cartella, '2026-12-12.jsonl'), 'w') as f:
+                for m in range(60):
+                    f.write(json.dumps({'t': ora(2026, 12, 12, 19) + 60 * m, 'w': {'generale': 2000, '1': 300}}) + '\n')
+            dati = {'generale': {'w': 2000, 'kwh_oggi': 20.5}}
+            client = sw.app.test_client()
+            with mock.patch.object(sw, 'DIR_EMPORIA_STORIA', cartella):
+                sw._riassunti.clear()
+                sw._storie.clear()
+                # 30 giorni: la media di ogni ora, in W
+                d = sw.storia_emporia('generale', '30g', dati, adesso)
+                self.assertEqual((d['passo'], d['unita'], d['inizio'], d['fine']),
+                                 (3600, 'W', ora(2026, 11, 13), ora(2026, 12, 13)))
+                self.assertEqual(d['punti'][0], [ora(2026, 11, 13), 1000])
+                self.assertEqual((d['mancano_giorni'], d['primo_giorno'], d['copia_in_corso'], d['passato']),
+                                 (1, '2026-10-14', True, False))
+                s = d['statistiche']
+                self.assertEqual((s['kwh'], s['giorni'], s['media_w'], s['picco_w']), (692.0, 29, 1000, 1000))
+                self.assertEqual((s['giorno_max_kwh'], s['giorno_max_t']), (24.0, ora(2026, 11, 13)))
+                self.assertEqual(s['kwh_giorno'], round(692 / 29, 3))
+                # un circuito senza dati quando il generale li ha era fermo: zero, non buchi
+                c8 = sw.storia_emporia('8', '30g', dati, adesso)
+                self.assertEqual((c8['statistiche']['kwh'], c8['mancano_giorni'], c8['nome']), (0.0, 1, 'Circuito 8'))
+                self.assertEqual({p[1] for p in c8['punti']}, {0, None})
+                self.assertEqual(sw.storia_emporia('altro', '30g', dati, adesso)['punti'][0][1], 750)
+                # un anno: i kWh di ogni giorno; i giorni prima del Vue non mancano
+                a = sw.storia_emporia('1', 'anno', dati, adesso)
+                self.assertEqual((a['passo'], a['unita'], a['inizio'], a['mancano_giorni']),
+                                 (86400, 'kWh', ora(2025, 12, 13), 1))
+                self.assertEqual(a['punti'][:2], [[ora(2026, 10, 14), 3.25], [ora(2026, 10, 15), 6.0]])
+                # tutto: dal primo giorno, quando la copia e' finita
+                with open(os.path.join(cartella, 'riassunti', 'copia.json'), 'w') as f:
+                    json.dump({'primo_giorno': '2026-10-14', 'vuoti': ['2026-08', '2026-09']}, f)
+                tutto = sw.storia_emporia('generale', 'tutto', dati, adesso)
+                self.assertEqual((tutto['inizio'], tutto['copia_in_corso'], len(tutto['punti'])),
+                                 (ora(2026, 10, 14), False, 59 + 1))   # 59 giorni e il buco del 20/11
+                # sfogliando: un anno che finisce prima del Vue e' vuoto, senza giorni mancanti
+                vecchio = sw.storia_emporia('generale', 'anno', dati, adesso, '2026-01-31')
+                self.assertEqual((vecchio['punti'], vecchio['mancano_giorni'], vecchio['passato']), ([], 0, True))
+                # un giorno passato senza minuti: dalle ore, i kWh dalle ore del cloud
+                g = sw.storia_emporia('generale', 'oggi', dati, adesso, '2026-11-05')
+                self.assertEqual((g['passo'], g['inizio'], g['fine'], g['passato'], g['giorno_fine']),
+                                 (3600, ora(2026, 11, 5), ora(2026, 11, 6), True, '2026-11-05'))
+                self.assertEqual((len(g['punti']), g['punti'][-1]), (24, [ora(2026, 11, 5, 23), 1000]))
+                s = g['statistiche']
+                self.assertEqual((s['kwh'], s['adesso_w'], s['media_w'], s['minuti'], s['minuti_attesi']),
+                                 (24.0, None, 1000, 1440, 1440))
+                # 7 giorni passati col 20/11 che manca: un buco, e i kWh sono la somma delle ore che ci sono
+                w = sw.storia_emporia('generale', '7g', dati, adesso, '2026-11-22')
+                self.assertEqual((w['passo'], w['inizio'], len(w['punti'])), (3600, ora(2026, 11, 16), 7 * 24))
+                self.assertIsNone(w['punti'][4 * 24][1])
+                self.assertEqual((w['statistiche']['kwh'], w['statistiche']['minuti_attesi'] - w['statistiche']['minuti']),
+                                 (144.0, 24 * 60))
+                # 7 giorni fino a oggi: dai minuti, medie di mezz'ora; i kWh dalle ore e da Emporia per oggi
+                w = sw.storia_emporia('generale', '7g', dati, adesso)
+                self.assertEqual((w['passo'], w['inizio'], w['fine'], w['passato']),
+                                 (1800, ora(2026, 12, 6), ora(2026, 12, 13), False))
+                self.assertEqual([p for p in w['punti'] if p[1] is not None],
+                                 [[ora(2026, 12, 12, 19), 2000], [ora(2026, 12, 12, 19, 30), 2000]])
+                self.assertEqual(w['statistiche']['kwh'], 6 * 24 + 20.5)
+                # un giorno passato coi minuti: niente "adesso", il minimo e i kWh dalle ore
+                with open(os.path.join(cartella, '2026-12-10.jsonl'), 'w') as f:
+                    f.write(json.dumps({'t': ora(2026, 12, 10, 8), 'w': {'generale': 500}}) + '\n')
+                    f.write(json.dumps({'t': ora(2026, 12, 10, 9), 'w': {'generale': 900}}) + '\n')
+                g = sw.storia_emporia('generale', 'oggi', dati, adesso, '2026-12-10')
+                s = g['statistiche']
+                self.assertEqual((g['passo'], s['adesso_w'], s['minimo_w'], s['minimo_t'], s['picco_w'], s['kwh']),
+                                 (300, None, 500, ora(2026, 12, 10, 8), 900, 24.0))
+                # l'API: fine=AAAA-MM-GG, e un giorno sbagliato e' un errore
+                r = client.get('/api/emporia/storia?canale=1&periodo=anno&fine=2026-11-30').get_json()
+                self.assertTrue(r['success'] and r['passato'])
+                self.assertEqual(r['giorno_fine'], '2026-11-30')
+                for indirizzo in ('canale=1&periodo=anno&fine=2026-13-01', 'canale=1&periodo=3g'):
+                    self.assertEqual(client.get('/api/emporia/storia?' + indirizzo).status_code, 400, indirizzo)
+            pagina = client.get('/circuiti').get_data(as_text=True)
+            for pezzo in ('data-p="tutto"', 'id="g_sfoglia"', 'id="g_prima"', 'id="g_oggi"'):
+                self.assertIn(pezzo, pagina)
 
     def test_grafico_del_riscaldamento(self):
         cartella = os.path.join(self.cartella.name, 'riscaldamento_storia')

@@ -68,3 +68,10 @@ body:has(.dialogo[open]) { overflow: hidden; }
     .dialogo-corpo { padding: 16px 14px calc(16px + env(safe-area-inset-bottom)); gap: 12px; }
     .grafico-circuito { height: 220px; }
 }
+/* sette periodi: vanno a capo. Sfogliare il passato: < il periodo > e
+   "Torna a oggi" (anche in /riscaldamento) */
+#g_periodi { flex-wrap: wrap; border-radius: 18px; }
+.g-sfoglia { display: flex; align-items: center; gap: 8px; margin-top: -4px; }
+.g-sfoglia[hidden] { display: none; }
+#g_quando { min-width: 0; font-size: .86rem; font-weight: 560; color: var(--testo); text-align: center; }
+.g-sfoglia .g-oggi { margin-left: auto; padding: 5px 11px; border-radius: 999px; font-size: .78rem; }

@@ -15,7 +15,8 @@ fermo, per tornare indietro ([MIGRAZIONE.md](MIGRAZIONE.md)). Gira il branch
 rete**. Dal 28 novembre
 2026 la pagina mostra in alto la ricarica in corso, ha una vista sintetica e
 una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16), con
-il grafico di ogni circuito. Dal 2 dicembre 2026 c'è anche la pagina del
+il grafico di ogni circuito (dal 12 dicembre 2026 da un'ora a tutto lo
+storico, dal settembre 2022, come quelli del riscaldamento). Dal 2 dicembre 2026 c'è anche la pagina del
 riscaldamento solare, la cisterna in garage con la sua centralina RESOL
 (4.17).
 
@@ -511,7 +512,7 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | `GET /api/storico?range=1h\|6h\|24h\|7g` | Storico per i grafici |
 | `GET /api/giorni`, `GET /api/sessioni` | Storico giornaliero e sessioni. `/api/sessioni` ha anche `ultima_ricarica`, l'ultima ricarica intera ricavata dalle sessioni registrate |
 | `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
-| `GET /api/emporia/storia?canale=&periodo=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h` o `oggi`: punti `[inizio, W]` e statistiche, dallo storico di `emporia.py` (4.16) |
+| `GET /api/emporia/storia?canale=&periodo=&fine=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h`, `oggi`, `7g`, `30g`, `anno` o `tutto`, come `/riscaldamento`; `fine=AAAA-MM-GG` per sfogliare il passato. Punti `[inizio, W]` (anno e tutto `[giorno, kWh]`) e statistiche, dallo storico e dalle ore di `emporia.py` (4.16) |
 | `GET /riscaldamento`, `GET /api/riscaldamento` | La pagina della cisterna solare e i suoi dati, letti dal file di `riscaldamento.py` (4.17) |
 | `GET /api/riscaldamento/storia?sensore=&periodo=` | Il grafico di una sonda (`t1`, `r1`, `f19`...), di tutta la `cisterna` o del `calore` di oggi, per `1h`, `6h`, `oggi` o `7g`: per ogni serie i punti `[t, valore]` e le statistiche, dallo storico di `riscaldamento.py` (4.17) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
@@ -649,7 +650,7 @@ percorso che aveva sul Pi), montata nei container:
 | `emporia.json` | Gli ultimi consumi dei circuiti, scritti da `emporia.py` ogni minuto (4.16) |
 | `emporia_token.json` | I token di accesso a Emporia (permessi 600) |
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
-| `emporia_storia/` | Lo storico al minuto di ogni canale, oggi e ieri, un file al giorno (4.16) |
+| `emporia_storia/` | Lo storico al minuto di ogni canale, un file al giorno, per sempre (dal 28/11/2026, completo dal 6/12); in `riassunti/` le ore di ogni canale dal cloud, un file al mese, dal 14/9/2022 (4.16) |
 | `riscaldamento.json` | Le ultime misure della cisterna solare, scritte da `riscaldamento.py` ogni minuto (4.17) |
 | `riscaldamento_storia/` | Lo storico delle sonde, un file al giorno, per sempre: al minuto dal 2/12/2026, ogni 5 minuti prima (copiato dal DL2, dal 10/7/2024); i riassunti dei giorni in `riassunti/` (4.17) |
 
@@ -770,25 +771,50 @@ Emporia Energy, e dal 28/11/2026 anche:
     MQTT.
   - Se il cloud non risponde riprova a 1, 2, 4... fino a 15 minuti, e scrive
     l'errore nel file lasciando gli ultimi numeri.
-- **Lo storico per i grafici.** `emporia.py` tiene anche i valori di ogni
-  minuto di oggi e di ieri in `emporia_storia/AAAA-MM-GG.jsonl`.
-  - Una riga breve al minuto (circa 300 byte) aggiunta in coda: non si
-    riscrive mai un file intero (era pensato per la scheda SD del Pi). I
-    file prima di ieri si cancellano da soli.
+- **Lo storico al minuto.** `emporia.py` tiene anche i valori di ogni
+  minuto in `emporia_storia/AAAA-MM-GG.jsonl`, **per sempre** (fino al
+  12/12/2026 solo oggi e ieri: i file prima del 28/11 non ci sono più).
+  - Una riga breve al minuto (circa 300 byte, ~70 MB l'anno) aggiunta in
+    coda: non si riscrive mai un file intero.
   - Il dato "ultimo minuto" del cloud è quello finito due minuti prima (provato:
     alle 18:28 era quello delle 18:26). Per questo il giro è al secondo 15 di
     ogni minuto, lontano dal cambio di minuto.
-  - **Recupero:** all'avvio e dopo ogni errore riempie dal grafico del cloud i
-    minuti che mancano da mezzanotte (o da 6 ore prima, se è prima). Sono 17
-    richieste ogni 12 ore da recuperare, perché il cloud dà al massimo 13 h
-    20 min di minuti per volta. Il giorno intero si recupera in circa 20 s.
+  - Il cloud tiene i minuti **circa 7 giorni** (provato il 12/12/2026: 7
+    giorni prima c'erano, 8 no), le ore per sempre.
+  - **Recupero:** all'avvio, dopo ogni errore e ogni ora (un giro saltato)
+    cerca i minuti che mancano dalla mezzanotte di 6 giorni prima, e li
+    chiede al grafico del cloud a pezzi di 12 ore, dal più recente: 17
+    richieste a pezzo (~8 s), perché il cloud dà al massimo 13 h 20 min di
+    minuti per volta. Un minuto che il cloud non ha non si richiede più, se
+    era già vecchio di un'ora. A ogni giro, dopo la lettura, il lavoro sullo
+    storico ha al massimo 35 s: le letture non slittano. La prima volta, 7
+    giorni in circa 2 minuti.
   - Nel recupero "non misurati" è il generale meno i circuiti che hanno il
     dato. Emporia lascia vuoti i circuiti fermi a 0 W per ore, che quindi
-    contano zero. Nel grafico di quel circuito restano buchi, e la pagina dice
-    quanti minuti mancano.
+    contano zero. Nel grafico al minuto di quel circuito restano buchi, e la
+    pagina dice quanti minuti mancano.
+- **Le ore dal cloud**, per i grafici di 30 giorni, un anno e tutto, in
+  `emporia_storia/riassunti/AAAA-MM.json`, uno al mese: per ogni giorno e
+  canale i W medi di ogni ora (23 o 25 col cambio d'ora), e il riassunto del
+  giorno (kWh, ore col dato, l'ora di più consumo). Sono le ore del cloud,
+  complete e uguali all'app: la somma di un giorno è il totale del giorno
+  di Emporia. "Circuiti" e "non misurati" si calcolano ora per ora come nei
+  minuti.
+  - Ogni ora, 10 minuti dopo che è finita, si richiedono le ore da due
+    mezzanotti prima (17 richieste).
+  - Poi la **copia**, un mese per volta (17 richieste, ~8 s) dal più recente
+    all'indietro, nel tempo del giro: la prima volta ~52 mesi in circa un
+    quarto d'ora. Un mese passato in cui il generale non ha niente è vuoto;
+    dopo due mesi vuoti di fila la copia è finita (il Vue c'è dal
+    **14/9/2022**). In `riassunti/copia.json` i mesi vuoti e il primo
+    giorno. Riparte da dove era dopo un riavvio; dopo più di due giorni
+    fermo ricopia il mese.
+  - Il servizio fa un solo accesso a Emporia: niente thread, il lavoro è
+    nel giro. Un errore si scrive nel log e si riprova dopo 15 minuti, senza
+    toccare le letture.
 - **Il regolatore non lo usa.** `solar_webinterface.py` legge soltanto i
   file: `emporia.json` per la pagina (`/api/emporia`) e per `/emporia` su
-  Telegram, lo storico per i grafici (`/api/emporia/storia`). Se Emporia o il
+  Telegram, lo storico e le ore per i grafici (`/api/emporia/storia`). Se Emporia o il
   suo servizio si fermano, la ricarica non se ne accorge.
 - **Verso Home Assistant** `emporia.py` pubblica con una connessione MQTT
   sua (client `emporia-pi`, stesso utente `solare_pi` del `.env`), separata
@@ -816,16 +842,29 @@ Emporia Energy, e dal 28/11/2026 anche:
   e i kWh di oggi; poi i circuiti, ordinati per consumo adesso, per
   consumo di oggi o nell'ordine del quadro. Si aggiorna ogni 20 s.
 - **Grafico di un circuito.** Toccando un circuito, o i riquadri generale,
-  circuiti e non misurati, si apre il grafico della potenza.
-  - Si sceglie fra **1 ora**, **6 ore** e **Oggi**. Per 1 e 6 ore il grafico
-    usa la media di ogni minuto; per Oggi va da mezzanotte a mezzanotte, con
-    la media di ogni 5 minuti.
-  - Sopra il grafico ci sono adesso, media, picco (sempre sui minuti) ed
-    energia del periodo. Per Oggi i kWh sono quelli di Emporia, gli stessi
-    dell'elenco.
-  - I buchi nei dati restano buchi, e sotto c'è la tabella dei numeri.
-  - Il grafico si aggiorna ogni minuto e si chiude anche col tasto Indietro
-    del telefono. Il periodo scelto viene ricordato.
+  circuiti e non misurati, si apre il grafico, con gli stessi periodi di
+  `/riscaldamento`:
+  - **1 ora** e **6 ore**: la potenza media di ogni minuto.
+  - **Giorno**: da mezzanotte a mezzanotte, medie di 5 minuti. **7 giorni**:
+    medie di mezz'ora. Per un giorno o una settimana di prima dello storico
+    al minuto, le medie di ogni ora (e la pagina lo dice).
+  - **30 giorni**: la media di ogni ora. **Anno** e **Tutto** (dal
+    14/9/2022): i kWh di ogni giorno, a colonne.
+  - Sopra il grafico: adesso, media, picco (sempre sui minuti) ed energia
+    del periodo; sfogliando il passato, al posto di adesso il minimo. Per
+    giorno e 7 giorni i kWh sono quelli di Emporia (le ore del cloud; oggi
+    gli stessi dell'elenco). In 30 giorni, anno e tutto: kWh del periodo,
+    media al giorno, il giorno di più consumo e la potenza media.
+  - Un circuito senza dato in un'ora in cui il generale ce l'ha conta zero
+    nei grafici lunghi (era fermo). Altrimenti i buchi restano buchi, e la
+    pagina dice quanti minuti o giorni mancano. Sotto c'è la tabella dei
+    numeri.
+  - **Sfogliare il passato:** in giorno, 7 giorni, 30 giorni e anno le
+    frecce ‹ › portano indietro e avanti di un periodo, fino al 14/9/2022;
+    "Torna a oggi" riporta al presente. Le API:
+    `/api/emporia/storia?canale=5&periodo=anno&fine=2025-12-31`.
+  - Il grafico si aggiorna ogni minuto (il passato no) e si chiude anche col
+    tasto Indietro del telefono. Il periodo scelto viene ricordato.
 - **Credenziali:** `EMPORIA_EMAIL` e `EMPORIA_PASSWORD` nel `.env` (4.12).
 
 ```sh
@@ -834,6 +873,8 @@ docker logs --tail 20 solare-emporia                          # cosa fa
 cd /home/tressilloide/solar/regolatore-potenza-carica
 cat emporia.json                                              # gli ultimi dati
 tail -n 2 emporia_storia/$(TZ=Europe/Rome date +%F).jsonl     # gli ultimi minuti dello storico
+cat emporia_storia/riassunti/copia.json                       # la copia delle ore: mesi vuoti, primo giorno
+docker logs solare-emporia 2>&1 | grep -E 'Storico|Ore dal cloud' | tail   # recupero e copia
 ```
 
 ### 4.17 Riscaldamento solare (la cisterna in garage)

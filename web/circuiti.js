@@ -3,7 +3,8 @@
    li scrive in un file; il regolatore lo serve com'e' su /api/emporia. Qui si
    disegna soltanto. Emporia aggiorna ogni minuto: chiedere piu' spesso non
    serve. Toccando una riga o un riquadro si apre il grafico di quel canale
-   (/api/emporia/storia, dallo storico al minuto che tiene emporia.py).
+   (/api/emporia/storia, dallo storico al minuto e dalle ore che tiene
+   emporia.py), con gli stessi periodi di /riscaldamento.
    Chart.js e' un <script defer>: e' gia' eseguito quando parte questo modulo. */
 
 const $ = id => document.getElementById(id);
@@ -19,7 +20,7 @@ function watt(w) {
     const a = Math.abs(w);
     return (w < 0 ? '−' : '') + (a < 1000 ? nf0.format(a) + ' W' : nf1.format(a / 1000) + ' kW');
 }
-const kwh = v => manca(v) ? '--' : (Math.abs(v) < 10 ? nf2 : nf1).format(v) + ' kWh';
+const kwh = v => manca(v) ? '--' : (Math.abs(v) < 10 ? nf2 : Math.abs(v) < 1000 ? nf1 : nf0).format(v) + ' kWh';
 /* sotto 1 kWh in Wh: in un'ora un circuito piccolo fa pochi Wh */
 const energia = v => manca(v) ? '--' : Math.abs(v) < 1 ? nf0.format(v * 1000) + ' Wh' : kwh(v);
 const ora = ts => new Date(ts * 1000).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
@@ -180,12 +181,23 @@ async function aggiorna() {
 
 /* ---------- grafico di un canale ----------
    Un <dialog>: l'elenco sotto si riordina ogni 20 secondi e un grafico dentro
-   una riga salterebbe di posto. Il tasto Indietro del telefono lo chiude. */
+   una riga salterebbe di posto. Il tasto Indietro del telefono lo chiude.
+   I periodi sono quelli di /riscaldamento: 1 e 6 ore, giorno e 7 giorni dallo
+   storico al minuto; 30 giorni (medie di ogni ora), anno e tutto (i kWh di
+   ogni giorno, a colonne) dalle ore che emporia.py copia dal cloud. Giorno, 7
+   e 30 giorni e anno si sfogliano all'indietro (fineGiorno e' l'ultimo giorno
+   del grafico; null: fino ad adesso). */
 const PERIODI = {
     '1h': { quando: 'nell’ultima ora', passo: 'media di ogni minuto', tacca: 600 },
     '6h': { quando: 'nelle ultime 6 ore', passo: 'media di ogni minuto', tacca: 3600 },
-    oggi: { quando: 'oggi', passo: 'media ogni 5 minuti', tacca: 3 * 3600 },
+    oggi: { quando: 'oggi', prima: 'quel giorno', passo: 'media ogni 5 minuti', tacca: 3 * 3600, giorni: 1 },
+    '7g': { quando: 'negli ultimi 7 giorni', prima: 'in quei 7 giorni', passo: 'media di ogni mezz’ora', tacca: 86400, giorni: 7 },
+    '30g': { quando: 'negli ultimi 30 giorni', prima: 'in quei 30 giorni', passo: 'media di ogni ora', giorni: 30 },
+    anno: { quando: 'nell’ultimo anno', prima: 'in quell’anno', passo: 'i kWh di ogni giorno', giorni: 365 },
+    tutto: { quando: 'in tutto lo storico', passo: 'i kWh di ogni giorno' },
 };
+const LUNGO = p => p === '30g' || p === 'anno' || p === 'tutto';
+const GIORNALIERO = p => p === 'anno' || p === 'tutto';
 const DESCRIZIONI = {
     generale: 'Il sensore sul generale',
     circuiti: 'La somma dei 16 circuiti',
@@ -193,6 +205,7 @@ const DESCRIZIONI = {
 };
 const GRAFICO_OGNI_MS = 60000;
 let periodo = Object.hasOwn(PERIODI, memoria('periodo_grafico')) ? memoria('periodo_grafico') : '1h';
+let fineGiorno = null;      // 'AAAA-MM-GG' sfogliando il passato
 let scelto = null;          // canale del grafico aperto
 let storia = null;          // ultima risposta di /api/emporia/storia
 let grafico = null;
@@ -206,6 +219,30 @@ function colori() {
     return { casa: v('--casa'), neutro: v('--neutro'), testo3: v('--testo-3'), griglia: v('--griglia'), asse: v('--asse') };
 }
 const alfa = (hex, a) => hex + Math.round(a * 255).toString(16).padStart(2, '0');
+
+const due = n => String(n).padStart(2, '0');
+const isoGiorno = x => `${x.getFullYear()}-${due(x.getMonth() + 1)}-${due(x.getDate())}`;
+const giorno = ts => new Date(ts * 1000).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric' });
+const dataBreve = ts => new Date(ts * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+const dataAnno = ts => new Date(ts * 1000).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' });
+function durata(secondi) {
+    const m = Math.round(secondi / 60);
+    if (m < 60) return m + ' min';
+    if (m >= 72 * 60) return nf0.format(Math.round(m / 60)) + ' h';
+    return Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + String(m % 60).padStart(2, '0') + ' min' : '');
+}
+function quandoPeriodo(d) {
+    const p = PERIODI[d.periodo];
+    return d.passato && p.prima ? p.prima : p.quando;
+}
+/* quando e' successo un minimo o un picco */
+function quandoT(d, t) {
+    if (manca(t)) return '';
+    if (GIORNALIERO(d.periodo)) return ' (' + dataAnno(t) + ')';
+    if (d.periodo === '30g') return ' (' + dataBreve(t) + ' ' + ora(t) + ')';
+    if (d.periodo === '7g') return ' (' + giorno(t) + ' ' + ora(t) + ')';
+    return ' alle ' + ora(t);
+}
 
 function nomeCanale(canale) {
     if (canale === 'generale') return 'Generale';
@@ -223,17 +260,61 @@ function mostraPeriodo() {
         b.setAttribute('aria-pressed', b.dataset.p === periodo);
     });
 }
+/* un giorno o 7 giorni di prima dello storico al minuto vengono dalle ore */
+function passoTesto() {
+    const d = storia?.periodo === periodo ? storia : null;
+    if (d && !LUNGO(periodo) && d.passo >= 3600) return 'media di ogni ora';
+    return PERIODI[periodo].passo;
+}
+const sottotitolo = () => testo('g_sotto', (DESCRIZIONI[scelto] || 'Circuito ' + scelto) + ' · ' + passoTesto());
 
-const sottotitolo = () => testo('g_sotto', (DESCRIZIONI[scelto] || 'Circuito ' + scelto) + ' · ' + PERIODI[periodo].passo);
+/* ---------- sfogliare il passato ---------- */
+function etichettaFinestra(d) {
+    const a = new Date(d.inizio * 1000), b = new Date((d.fine - 1) * 1000);
+    if (d.periodo === 'oggi') {
+        const t = a.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+        return d.passato ? t : 'oggi, ' + t;
+    }
+    const conAnno = { day: 'numeric', month: 'short', year: 'numeric' };
+    return a.toLocaleDateString('it-IT', a.getFullYear() === b.getFullYear() ? { day: 'numeric', month: 'short' } : conAnno)
+        + ' – ' + b.toLocaleDateString('it-IT', conAnno);
+}
+function mostraSfoglia() {
+    const giorni = PERIODI[periodo].giorni;
+    $('g_sfoglia').hidden = !giorni;
+    if (!giorni) return;
+    const d = storia?.periodo === periodo ? storia : null;
+    testo('g_quando', d ? etichettaFinestra(d) : '…');
+    /* indietro fino al primo giorno coi dati */
+    $('g_prima').disabled = !d || !d.primo_giorno || isoGiorno(new Date(d.inizio * 1000)) <= d.primo_giorno;
+    $('g_dopo').disabled = !fineGiorno;
+    $('g_oggi').hidden = !fineGiorno;
+}
+function sfoglia(verso) {
+    const giorni = PERIODI[periodo].giorni;
+    if (!giorni) return;
+    /* a mezzogiorno: col cambio dell'ora il giorno resta quello */
+    const x = new Date((fineGiorno || storia?.giorno_fine || isoGiorno(new Date())) + 'T12:00:00');
+    x.setDate(x.getDate() + verso * giorni);
+    const nuovo = isoGiorno(x);
+    fineGiorno = nuovo >= isoGiorno(new Date()) ? null : nuovo;
+    mostraSfoglia();
+    caricaStoria();
+}
+$('g_prima').addEventListener('click', () => sfoglia(-1));
+$('g_dopo').addEventListener('click', () => sfoglia(1));
+$('g_oggi').addEventListener('click', () => { fineGiorno = null; mostraSfoglia(); caricaStoria(); });
 
 function apriGrafico(canale) {
     scelto = canale;
     storia = null;
+    fineGiorno = null;
     segnaScelto();
     mostraPeriodo();
+    mostraSfoglia();
     testo('g_nome', nomeCanale(canale));
     sottotitolo();
-    ['g_adesso', 'g_media', 'g_picco', 'g_kwh'].forEach(id => testo(id, '--'));
+    ['g_n1', 'g_n2', 'g_n3', 'g_n4'].forEach(id => testo(id, '--'));
     testo('g_nota', '');
     $('g_tabella').textContent = '';
     $('g_vuoto').hidden = true;
@@ -245,7 +326,11 @@ function apriGrafico(canale) {
     }
     caricaStoria();
     clearInterval(timerGrafico);
-    timerGrafico = setInterval(caricaStoria, GRAFICO_OGNI_MS);
+    timerGrafico = setInterval(aggiornaGrafico, GRAFICO_OGNI_MS);
+}
+/* ogni minuto, ma il passato non cambia */
+function aggiornaGrafico() {
+    if (!fineGiorno) caricaStoria();
 }
 
 dialogo.addEventListener('close', () => {
@@ -271,9 +356,11 @@ document.addEventListener('click', e => {
 document.querySelectorAll('#g_periodi button').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.p === periodo) return;
     periodo = b.dataset.p;
+    if (!PERIODI[periodo].giorni) fineGiorno = null;    // 1 ora, 6 ore e tutto arrivano ad adesso
     memoria('periodo_grafico', periodo);
     mostraPeriodo();
     sottotitolo();
+    mostraSfoglia();
     caricaStoria();         // il grafico di prima resta, piu' chiaro, finche' arriva il nuovo
 }));
 /* ricaricando la pagina col grafico aperto resta lo stato nella cronologia */
@@ -283,12 +370,13 @@ async function caricaStoria() {
     if (!scelto) return;
     const n = ++richiesta;
     $('g_area').classList.add('carica');        // si tiene il disegno di prima, piu' chiaro
+    const fine = fineGiorno && PERIODI[periodo].giorni ? '&fine=' + fineGiorno : '';
     let d = null;
     try {
-        const r = await fetch(`/api/emporia/storia?canale=${encodeURIComponent(scelto)}&periodo=${periodo}`, { cache: 'no-store' });
+        const r = await fetch(`/api/emporia/storia?canale=${encodeURIComponent(scelto)}&periodo=${periodo}${fine}`, { cache: 'no-store' });
         if (r.ok) d = await r.json();
     } catch (e) { /* sotto si dice */ }
-    if (n !== richiesta) return;                // nel frattempo e' cambiato canale o periodo
+    if (n !== richiesta) return;                // nel frattempo e' cambiato canale, periodo o giorno
     $('g_area').classList.remove('carica');
     if (!d || !d.success) {
         testo('g_nota', 'Il server non risponde: riprovo fra un minuto.');
@@ -296,62 +384,130 @@ async function caricaStoria() {
     }
     storia = d;
     mostraStoria();
+    mostraSfoglia();
+}
+
+function numeri(coppie) {
+    coppie.forEach(([v, cosa], i) => { testo('g_n' + (i + 1), v); testo('g_n' + (i + 1) + '_cosa', cosa); });
 }
 
 function mostraStoria() {
     const d = storia, s = d.statistiche || {};
     testo('g_nome', d.nome);
-    testo('g_adesso', watt(s.adesso_w));
-    testo('g_media', watt(s.media_w));
-    testo('g_picco', watt(s.picco_w));
-    testo('g_picco_quando', manca(s.picco_t) || !(s.picco_w > 0) ? 'picco' : 'picco alle ' + ora(s.picco_t));
-    testo('g_kwh', energia(s.kwh));
-    testo('g_kwh_quando', PERIODI[d.periodo].quando);
+    sottotitolo();
+    const punta = d.passo >= 3600 ? 'ora di punta' : 'picco';
+    if (LUNGO(d.periodo)) {
+        numeri([
+            [energia(s.kwh), quandoPeriodo(d)],
+            [energia(s.kwh_giorno), 'in media al giorno'],
+            [energia(s.giorno_max_kwh), 'giorno di più consumo' + (manca(s.giorno_max_t) ? '' : ', ' + dataAnno(s.giorno_max_t))],
+            [watt(s.media_w), 'potenza media'],
+        ]);
+    } else if (d.passato) {
+        numeri([
+            [energia(s.kwh), quandoPeriodo(d)],
+            [watt(s.media_w), 'media'],
+            [watt(s.minimo_w), 'minimo' + quandoT(d, s.minimo_t)],
+            [watt(s.picco_w), punta + (s.picco_w > 0 ? quandoT(d, s.picco_t) : '')],
+        ]);
+    } else {
+        numeri([
+            [watt(s.adesso_w), 'adesso'],
+            [watt(s.media_w), 'media'],
+            [watt(s.picco_w), punta + (s.picco_w > 0 ? quandoT(d, s.picco_t) : '')],
+            [energia(s.kwh), quandoPeriodo(d)],
+        ]);
+    }
     const vuoto = !d.punti.some(p => !manca(p[1]));
     $('g_vuoto').hidden = !vuoto;
     const mancano = (s.minuti_attesi || 0) - (s.minuti || 0);
     let nota = '';
-    if (!vuoto && mancano > 0)
-        nota = 'Mancano ' + (mancano === 1 ? 'un minuto' : mancano + ' minuti') + ' di dati: nel grafico sono buchi.';
+    if (!vuoto && d.mancano_giorni > 0)
+        nota = (d.mancano_giorni === 1 ? 'Manca un giorno' : 'Mancano ' + d.mancano_giorni + ' giorni') + ' di dati: nel grafico sono buchi.';
+    else if (!vuoto && mancano > 0)
+        nota = (mancano === 1 ? 'Manca un minuto' : 'Mancano ' + (mancano < 120 ? mancano + ' minuti' : durata(mancano * 60))) + ' di dati: nel grafico sono buchi.';
+    if (!LUNGO(d.periodo) && d.passo >= 3600)
+        nota += (nota ? ' ' : '') + 'Il cloud tiene i minuti solo per 7 giorni: per questo periodo ci sono le medie di ogni ora.';
+    if (d.copia_in_corso && (vuoto || LUNGO(d.periodo) || d.passato))
+        nota += (nota ? ' ' : '') + 'Lo storico delle ore si sta ancora copiando dal cloud Emporia, dal mese più recente indietro fino a settembre 2022: i giorni che mancano arrivano da soli.';
     testo('g_nota', nota);
     disegnaGrafico();
     tabellaStoria();
 }
 
-const intervallo = (t, passo) => passo > 60 ? ora(t) + '–' + ora(t + passo) : ora(t);
+/* il valore di un punto: i kWh di un giorno, altrimenti la potenza */
+const valore = v => storia.passo >= 86400 ? energia(v) : watt(v);
+const etichettaOra = (t, passo) => {
+    if (passo >= 86400) return new Date(t * 1000).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    if (passo >= 3600 && storia?.periodo !== 'oggi') return dataBreve(t) + ' ' + ora(t) + '–' + ora(t + passo);
+    const base = storia?.periodo === '7g' ? giorno(t) + ' ' + ora(t) : ora(t);
+    return passo > 60 ? base + '–' + ora(t + passo) : base;
+};
+const nomeValore = () => storia.passo >= 86400 ? 'Consumo' : storia.passo > 60 ? 'Media' : 'Potenza';
 
 function tabellaStoria() {
     const t = $('g_tabella');
     t.textContent = '';
     const testa = t.createTHead().insertRow();
-    ['Ora', storia.passo > 60 ? 'Media' : 'Potenza'].forEach(x => testa.appendChild(elemento('th', '', x)));
+    [storia.passo >= 86400 ? 'Giorno' : 'Ora', nomeValore()].forEach(x => testa.appendChild(elemento('th', '', x)));
     const corpo = t.createTBody();
-    [...storia.punti].reverse().forEach(([ts, w]) => {
+    /* nei periodi lunghi solo i punti coi dati (i buchi sono segni per il grafico) */
+    const punti = LUNGO(storia.periodo) ? storia.punti.filter(p => !manca(p[1])) : storia.punti;
+    [...punti].reverse().forEach(([ts, v]) => {
         const r = corpo.insertRow();
-        r.insertCell().textContent = intervallo(ts, storia.passo);
-        r.insertCell().textContent = watt(w);
+        r.insertCell().textContent = etichettaOra(ts, storia.passo);
+        r.insertCell().textContent = valore(v);
     });
 }
 
-/* tacche "tonde" dell'asse: ogni 10 minuti, ogni ora, ogni 3 ore da mezzanotte.
-   Per oggi si contano le ore dell'orologio: col cambio dell'ora il giorno
-   dura 23 o 25 ore e le tacche restano sulle ore giuste. */
+/* tacche "tonde" dell'asse: ogni 10 minuti, ogni ora, ogni 3 ore da
+   mezzanotte, ogni giorno, ogni 5 giorni, ogni mese (o 3). Si contano ore,
+   giorni e mesi dell'orologio: col cambio dell'ora restano al posto giusto. */
 function tacche(d) {
     let passo = PERIODI[d.periodo].tacca;
     const out = [];
+    const da = () => new Date(d.inizio * 1000);
     if (d.periodo === 'oggi') {
         if (innerWidth < 480) passo = 6 * 3600;
         for (let h = 0; h <= 24; h += passo / 3600) {
-            const t = new Date(d.inizio * 1000);
+            const t = da();
             t.setHours(h, 0, 0, 0);
             out.push({ value: t.getTime() / 1000 });
         }
         return out;
     }
+    if (d.periodo === '7g' || d.periodo === '30g') {
+        const ogni = d.periodo === '7g' ? 1 : innerWidth < 480 ? 10 : 5;
+        for (let g = 0; ; g += ogni) {
+            const t = da();
+            t.setDate(t.getDate() + g);
+            if (t.getTime() / 1000 > d.fine) break;
+            out.push({ value: t.getTime() / 1000 });
+        }
+        return out;
+    }
+    if (GIORNALIERO(d.periodo)) {
+        const ogni = d.fine - d.inizio > 450 * 86400 || innerWidth < 480 ? 3 : 1;
+        const t = da();
+        t.setDate(1);
+        if (t.getTime() / 1000 < d.inizio) t.setMonth(t.getMonth() + 1);
+        for (; t.getTime() / 1000 <= d.fine; t.setMonth(t.getMonth() + 1))
+            if (t.getMonth() % ogni === 0) out.push({ value: t.getTime() / 1000 });
+        return out;
+    }
     for (let t = Math.ceil(d.inizio / passo) * passo; t <= d.fine; t += passo) out.push({ value: t });
     return out;
 }
-const etichettaTacca = (d, t) => d.periodo === 'oggi' && t >= d.fine ? '24:00' : ora(t);
+function etichettaTacca(d, t) {
+    if (d.periodo === '7g') return t >= d.fine ? '' : giorno(t);
+    if (d.periodo === '30g') return t >= d.fine ? '' : dataBreve(t);
+    if (GIORNALIERO(d.periodo)) {
+        const x = new Date(t * 1000);
+        const mese = x.toLocaleDateString('it-IT', { month: 'short' });
+        return x.getMonth() === 0 ? mese + ' ' + x.getFullYear() : mese;
+    }
+    return d.periodo === 'oggi' && t >= d.fine ? '24:00' : ora(t);
+}
 
 const mirino = {
     id: 'mirino',
@@ -375,11 +531,11 @@ function suggerimento({ chart, tooltip }) {
     const p = tooltip?.dataPoints?.[0];
     if (!tooltip || tooltip.opacity === 0 || !p || manca(p.parsed.y)) { box.hidden = true; return; }
     box.textContent = '';
-    box.appendChild(elemento('div', 'titolo', intervallo(p.parsed.x, storia.passo)));
+    box.appendChild(elemento('div', 'titolo', etichettaOra(p.raw.t, storia.passo)));
     const voce = elemento('div', 'voce');
     const tinta = elemento('i', 'tinta linea');
-    tinta.style.background = p.dataset.borderColor;
-    voce.append(tinta, storia.passo > 60 ? 'media' : storia.nome, elemento('b', '', watt(p.parsed.y)));
+    tinta.style.background = p.dataset.borderColor === 'transparent' ? p.dataset.backgroundColor : p.dataset.borderColor;
+    voce.append(tinta, storia.passo >= 86400 ? 'nel giorno' : storia.passo > 60 ? 'media' : storia.nome, elemento('b', '', valore(p.parsed.y)));
     box.appendChild(voce);
     box.hidden = false;
     const r = chart.canvas.getBoundingClientRect();
@@ -393,15 +549,20 @@ function disegnaGrafico() {
     if (!storia || !dialogo.open || !window.Chart) return;
     const d = storia, col = colori();
     const tinta = d.canale === 'altro' ? col.neutro : col.casa;
+    const colonne = d.passo >= 86400;               // i kWh di ogni giorno
+    const sposta = colonne ? 43200 : 0;             // una colonna a mezzogiorno, in mezzo al suo giorno
     const valori = d.punti.map(p => p[1]).filter(v => !manca(v));
-    const inKw = Math.max(0, ...valori.map(Math.abs)) >= 2000;
+    const inKw = !colonne && Math.max(0, ...valori.map(Math.abs)) >= 2000;
     grafico?.destroy();
     grafico = new Chart($('g_canvas'), {
         type: 'line',
         data: { datasets: [{
-            label: d.nome, data: d.punti.map(([x, y]) => ({ x, y })),
-            borderColor: tinta, backgroundColor: alfa(tinta, .22), fill: 'origin',
-            borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, pointHoverBorderWidth: 2,
+            type: colonne ? 'bar' : 'line', label: d.nome,
+            data: d.punti.map(([x, y]) => ({ x: x + sposta, y, t: x })),
+            borderColor: colonne ? 'transparent' : tinta, backgroundColor: colonne ? tinta : alfa(tinta, .22),
+            fill: colonne ? false : 'origin', borderWidth: colonne ? 0 : LUNGO(d.periodo) ? 1.5 : 2,
+            borderRadius: colonne ? 2 : 0, barPercentage: .8, categoryPercentage: 1,
+            pointRadius: 0, pointHoverRadius: colonne ? 0 : 4, pointHoverBorderWidth: 2,
             pointHoverBackgroundColor: tinta, tension: 0, spanGaps: false,
         }] },
         options: {
@@ -409,22 +570,24 @@ function disegnaGrafico() {
             interaction: { mode: 'nearest', axis: 'x', intersect: false },
             plugins: { legend: { display: false }, tooltip: { enabled: false, external: suggerimento } },
             scales: {
-                x: { type: 'linear', min: d.inizio, max: d.fine,
+                x: { type: 'linear', min: d.inizio, max: d.fine, offset: false,
                      afterBuildTicks: asse => { asse.ticks = tacche(d); },
                      ticks: { color: col.testo3, font: { size: 11 }, maxRotation: 0, autoSkip: false,
                               callback: v => etichettaTacca(d, v) },
-                     grid: { display: false }, border: { color: col.asse } },
+                     grid: { display: d.periodo === '7g' || LUNGO(d.periodo), color: col.griglia, drawTicks: false },
+                     border: { color: col.asse } },
                 /* un circuito fermo a pochi W: asse almeno fino a 10 W, tacche intere */
-                y: { beginAtZero: true, suggestedMax: inKw ? undefined : 10,
-                     title: { display: true, text: inKw ? 'kW' : 'W', color: col.testo3, font: { size: 11 } },
-                     ticks: { color: col.testo3, font: { size: 11 }, maxTicksLimit: 5, precision: 0,
-                              callback: v => inKw ? nf1.format(v / 1000) : nf0.format(v) },
+                y: { beginAtZero: true, suggestedMax: colonne || inKw ? undefined : 10,
+                     title: { display: true, text: colonne ? 'kWh' : inKw ? 'kW' : 'W', color: col.testo3, font: { size: 11 } },
+                     ticks: { color: col.testo3, font: { size: 11 }, maxTicksLimit: 5, precision: colonne ? undefined : 0,
+                              callback: v => colonne ? (Math.abs(v) < 10 ? nf1 : nf0).format(v) : inKw ? nf1.format(v / 1000) : nf0.format(v) },
                      grid: { color: col.griglia, drawTicks: false }, border: { display: false } },
             },
         },
         plugins: [mirino],
     });
-    $('g_canvas').setAttribute('aria-label', `Potenza di ${d.nome} ${PERIODI[d.periodo].quando}: i numeri sono nella tabella sotto`);
+    const cosa = colonne ? 'Consumo di ogni giorno' : 'Potenza';
+    $('g_canvas').setAttribute('aria-label', `${cosa} di ${d.nome} ${quandoPeriodo(d)}: i numeri sono nella tabella sotto`);
 }
 addEventListener('scroll', () => { $('suggerimento').hidden = true; }, { passive: true });
 dialogo.addEventListener('scroll', () => { $('suggerimento').hidden = true; }, { passive: true });
@@ -444,9 +607,9 @@ document.addEventListener('visibilitychange', () => {
     aggiorna();
     avvia();
     if (scelto) {
-        caricaStoria();
+        aggiornaGrafico();
         clearInterval(timerGrafico);
-        timerGrafico = setInterval(caricaStoria, GRAFICO_OGNI_MS);
+        timerGrafico = setInterval(aggiornaGrafico, GRAFICO_OGNI_MS);
     }
 });
 if (!document.hidden) avvia();
