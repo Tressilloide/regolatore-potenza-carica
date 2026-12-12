@@ -2108,10 +2108,10 @@ class TestServizio(unittest.TestCase):
                 t += 3600
             for mese in ('2026-10', '2026-11', '2026-12'):
                 ore.scrivi(mese, ora(2026, 10, 1), ora(2026, 12, 12, 20), letti)
-            # i minuti di oggi e ieri, per i 7 giorni
+            # i minuti di oggi, fino alle 20:28
             with open(os.path.join(cartella, '2026-12-12.jsonl'), 'w') as f:
-                for m in range(60):
-                    f.write(json.dumps({'t': ora(2026, 12, 12, 19) + 60 * m, 'w': {'generale': 2000, '1': 300}}) + '\n')
+                for m in range(20 * 60 + 29):
+                    f.write(json.dumps({'t': ora(2026, 12, 12) + 60 * m, 'w': {'generale': 2000, '1': 300}}) + '\n')
             dati = {'generale': {'w': 2000, 'kwh_oggi': 20.5}}
             client = sw.app.test_client()
             with mock.patch.object(sw, 'DIR_EMPORIA_STORIA', cartella):
@@ -2161,21 +2161,37 @@ class TestServizio(unittest.TestCase):
                 self.assertIsNone(w['punti'][4 * 24][1])
                 self.assertEqual((w['statistiche']['kwh'], w['statistiche']['minuti_attesi'] - w['statistiche']['minuti']),
                                  (144.0, 24 * 60))
-                # 7 giorni fino a oggi: dai minuti, medie di mezz'ora; i kWh dalle ore e da Emporia per oggi
+                # 7 giorni fino a oggi: oggi dai minuti, medie di mezz'ora; i 6 giorni prima, senza minuti,
+                # dalle ore; i kWh dalle ore e da Emporia per oggi
                 w = sw.storia_emporia('generale', '7g', dati, adesso)
                 self.assertEqual((w['passo'], w['inizio'], w['fine'], w['passato']),
                                  (1800, ora(2026, 12, 6), ora(2026, 12, 13), False))
-                self.assertEqual([p for p in w['punti'] if p[1] is not None],
-                                 [[ora(2026, 12, 12, 19), 2000], [ora(2026, 12, 12, 19, 30), 2000]])
-                self.assertEqual(w['statistiche']['kwh'], 6 * 24 + 20.5)
-                # un giorno passato coi minuti: niente "adesso", il minimo e i kWh dalle ore
+                self.assertEqual(w['giorni_ore'], ['2026-12-0%d' % g for g in range(6, 10)] + ['2026-12-10', '2026-12-11'])
+                self.assertEqual(w['punti'][:2], [[ora(2026, 12, 6), 1000], [ora(2026, 12, 6, 1), 1000]])
+                self.assertEqual(w['punti'][-1], [ora(2026, 12, 12, 20), 2000])
+                self.assertEqual(len(w['punti']), 6 * 24 + 41)
+                s = w['statistiche']
+                self.assertEqual((s['kwh'], s['adesso_w'], s['minuti_attesi'] - s['minuti']), (6 * 24 + 20.5, 2000, 0))
+                self.assertEqual(s['media_w'], round((6 * 24 * 60 * 1000 + 1229 * 2000) / (6 * 24 * 60 + 1229)))
+                # un giorno passato con pochi minuti: valgono le ore
                 with open(os.path.join(cartella, '2026-12-10.jsonl'), 'w') as f:
                     f.write(json.dumps({'t': ora(2026, 12, 10, 8), 'w': {'generale': 500}}) + '\n')
-                    f.write(json.dumps({'t': ora(2026, 12, 10, 9), 'w': {'generale': 900}}) + '\n')
+                g = sw.storia_emporia('generale', 'oggi', dati, adesso, '2026-12-10')
+                self.assertEqual((g['passo'], g['giorni_ore'], g['statistiche']['minimo_w']), (3600, ['2026-12-10'], 1000))
+                # coi minuti di tutto il giorno: niente "adesso", minimo e picco dai minuti, i kWh dalle ore
+                with open(os.path.join(cartella, '2026-12-10.jsonl'), 'w') as f:
+                    for m in range(1440):
+                        w_min = 500 if m == 8 * 60 else 900 if m == 9 * 60 else 700
+                        f.write(json.dumps({'t': ora(2026, 12, 10) + 60 * m, 'w': {'generale': w_min}}) + '\n')
                 g = sw.storia_emporia('generale', 'oggi', dati, adesso, '2026-12-10')
                 s = g['statistiche']
-                self.assertEqual((g['passo'], s['adesso_w'], s['minimo_w'], s['minimo_t'], s['picco_w'], s['kwh']),
-                                 (300, None, 500, ora(2026, 12, 10, 8), 900, 24.0))
+                self.assertEqual((g['passo'], g['giorni_ore'], s['adesso_w'], s['minimo_w'], s['minimo_t'], s['picco_w'], s['kwh']),
+                                 (300, [], None, 500, ora(2026, 12, 10, 8), 900, 24.0))
+                # 7 giorni passati coi minuti solo nell'ultimo giorno: gli altri dalle ore, nessun buco
+                w = sw.storia_emporia('generale', '7g', dati, adesso, '2026-12-10')
+                self.assertEqual((w['passo'], len(w['giorni_ore']), w['inizio']), (1800, 6, ora(2026, 12, 4)))
+                self.assertEqual(w['statistiche']['minuti_attesi'] - w['statistiche']['minuti'], 0)
+                self.assertFalse(any(p[1] is None for p in w['punti']))
                 # l'API: fine=AAAA-MM-GG, e un giorno sbagliato e' un errore
                 r = client.get('/api/emporia/storia?canale=1&periodo=anno&fine=2026-11-30').get_json()
                 self.assertTrue(r['success'] and r['passato'])

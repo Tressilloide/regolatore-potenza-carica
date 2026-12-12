@@ -426,8 +426,10 @@ function mostraStoria() {
         nota = (d.mancano_giorni === 1 ? 'Manca un giorno' : 'Mancano ' + d.mancano_giorni + ' giorni') + ' di dati: nel grafico sono buchi.';
     else if (!vuoto && mancano > 0)
         nota = (mancano === 1 ? 'Manca un minuto' : 'Mancano ' + (mancano < 120 ? mancano + ' minuti' : durata(mancano * 60))) + ' di dati: nel grafico sono buchi.';
-    if (!LUNGO(d.periodo) && d.passo >= 3600)
-        nota += (nota ? ' ' : '') + 'Il cloud tiene i minuti solo per 7 giorni: per questo periodo ci sono le medie di ogni ora.';
+    const dalleOre = (d.giorni_ore || []).length;
+    if (!LUNGO(d.periodo) && dalleOre)
+        nota += (nota ? ' ' : '') + 'Il cloud tiene i minuti solo per 7 giorni: ' + (d.passo >= 3600 ? 'per questo periodo'
+            : 'per ' + (dalleOre === 1 ? 'un giorno' : dalleOre + ' giorni')) + ' ci sono le medie di ogni ora.';
     if (d.copia_in_corso && (vuoto || LUNGO(d.periodo) || d.passato))
         nota += (nota ? ' ' : '') + 'Lo storico delle ore si sta ancora copiando dal cloud Emporia, dal mese più recente indietro fino a settembre 2022: i giorni che mancano arrivano da soli.';
     testo('g_nota', nota);
@@ -444,6 +446,8 @@ const etichettaOra = (t, passo) => {
     return passo > 60 ? base + '–' + ora(t + passo) : base;
 };
 const nomeValore = () => storia.passo >= 86400 ? 'Consumo' : storia.passo > 60 ? 'Media' : 'Potenza';
+/* il passo di un punto: nei giorni che vengono dalle ore (senza minuti), un'ora */
+const passoDi = t => (storia.giorni_ore || []).includes(isoGiorno(new Date(t * 1000))) ? 3600 : storia.passo;
 
 function tabellaStoria() {
     const t = $('g_tabella');
@@ -455,7 +459,7 @@ function tabellaStoria() {
     const punti = LUNGO(storia.periodo) ? storia.punti.filter(p => !manca(p[1])) : storia.punti;
     [...punti].reverse().forEach(([ts, v]) => {
         const r = corpo.insertRow();
-        r.insertCell().textContent = etichettaOra(ts, storia.passo);
+        r.insertCell().textContent = etichettaOra(ts, passoDi(ts));
         r.insertCell().textContent = valore(v);
     });
 }
@@ -531,7 +535,7 @@ function suggerimento({ chart, tooltip }) {
     const p = tooltip?.dataPoints?.[0];
     if (!tooltip || tooltip.opacity === 0 || !p || manca(p.parsed.y)) { box.hidden = true; return; }
     box.textContent = '';
-    box.appendChild(elemento('div', 'titolo', etichettaOra(p.raw.t, storia.passo)));
+    box.appendChild(elemento('div', 'titolo', etichettaOra(p.raw.t, passoDi(p.raw.t))));
     const voce = elemento('div', 'voce');
     const tinta = elemento('i', 'tinta linea');
     tinta.style.background = p.dataset.borderColor === 'transparent' ? p.dataset.backgroundColor : p.dataset.borderColor;

@@ -1876,23 +1876,26 @@ def kwh_giorni_emporia(canale, giorni, dati, oggi):
         totale += kwh
     return round(totale, 3)
 
-def statistiche_potenza(validi, fine):
-    """adesso, media, minimo e picco (con l'ora) dei punti [(t, W)] validi."""
+def statistiche_potenza(campioni, fine):
+    """adesso, media, minimo e picco (con l'ora) dei campioni [(t, W, minuti
+    che vale)]: un minuto vale 1, la media di un'ora 60."""
     stat = {'adesso_w': None, 'media_w': None, 'minimo_w': None, 'minimo_t': None, 'picco_w': None, 'picco_t': None}
-    if validi:
-        if validi[-1][0] >= fine:
-            stat['adesso_w'] = validi[-1][1]
-        stat['media_w'] = round(sum(w for _, w in validi) / len(validi))
-        stat['minimo_t'], stat['minimo_w'] = min(validi, key=lambda x: x[1])
-        stat['picco_t'], stat['picco_w'] = max(validi, key=lambda x: x[1])
+    if campioni:
+        if campioni[-1][2] == 1 and campioni[-1][0] >= fine:
+            stat['adesso_w'] = campioni[-1][1]
+        stat['media_w'] = round(sum(w * p for _, w, p in campioni) / sum(p for _, _, p in campioni))
+        stat['minimo_t'], stat['minimo_w'], _ = min(campioni, key=lambda x: x[1])
+        stat['picco_t'], stat['picco_w'], _ = max(campioni, key=lambda x: x[1])
     return stat
 
 def storia_emporia_breve(canale, periodo, dati, adesso, passato, ultimo_giorno):
     """1 ora, 6 ore, un giorno, 7 giorni: dallo storico al minuto, punti [inizio,
     W] al minuto per 1 e 6 ore, medie di 5 e 30 minuti per giorno e 7 giorni
-    (W None dove manca il dato). Le statistiche usano sempre i minuti. Un
-    giorno o 7 giorni di prima che ci fosse lo storico al minuto vengono
-    dalle ore (passo 3600). I kWh del giorno e dei 7 giorni sono quelli di
+    (W None dove manca il dato). Le statistiche usano i minuti. Un giorno in
+    cui i minuti coprono meno della meta' delle ore che ha il cloud (prima
+    dello storico al minuto, o un servizio fermo piu' di 7 giorni) viene
+    dalle ore: un punto all'ora, e il giorno e' in giorni_ore; se lo sono
+    tutti, passo 3600. I kWh del giorno e dei 7 giorni sono quelli di
     Emporia (le ore del cloud, oggi gli stessi dell'elenco), se ci sono."""
     durata, passo = PERIODI_EMPORIA[periodo]
     oggi = giorno_locale(adesso)
@@ -1912,38 +1915,58 @@ def storia_emporia_breve(canale, periodo, dati, adesso, passato, ultimo_giorno):
     else:
         inizio, asse = fine - durata + 60, fine
     serie = [(t, valore_emporia(minuti.get(t, {}), canale)) for t in range(inizio, fine + 1, 60)]
-    validi = [(t, w) for t, w in serie if w is not None]
     giorni = [giorno_locale(mezzanotte_locale(inizio, i)) for i in range(round((asse - inizio) / 86400))]
-    if not validi and periodo in ('oggi', '7g'):
-        # niente minuti: dalle ore del cloud, una media per ora
-        passo, ore = 3600, giorni_emporia(giorni[0], giorni[-1], 'ore')
-        validi = [p for g in giorni for p in ore_emporia(canale, ore.get(g) or {}, g) if inizio <= p[0] <= fine]
-        presenti = dict(validi)
-        punti = [[t, presenti.get(t)] for t in range(inizio, asse, 3600) if t <= fine]
-        minuti_validi, attesi = 60 * len(validi), 60 * len(punti)
-    elif passo == 60:
-        punti = [[t, w] for t, w in serie]
-        minuti_validi, attesi = len(validi), len(serie)
-    else:
-        gruppi = {}
+    dalle_ore = {}              # giorno -> [(inizio dell'ora, W)], per i giorni senza abbastanza minuti
+    if periodo in ('oggi', '7g'):
+        ore = giorni_emporia(giorni[0], giorni[-1], 'ore')
+        coi_minuti = {}
         for t, w in serie:
+            if w is not None:
+                coi_minuti[giorno_locale(t)] = coi_minuti.get(giorno_locale(t), 0) + 1
+        for g in giorni:
+            punti_ore = [p for p in ore_emporia(canale, ore.get(g) or {}, g) if inizio <= p[0] <= fine]
+            if punti_ore and coi_minuti.get(g, 0) < 30 * len(punti_ore):
+                dalle_ore[g] = punti_ore
+        # tutto dalle ore, se gli altri giorni non hanno niente (buchi di un'ora)
+        if dalle_ore and all(g in dalle_ore or not coi_minuti.get(g) for g in giorni):
+            passo = 3600
+            for g in giorni:
+                dalle_ore.setdefault(g, [])
+    campioni, punti, attesi = [], [], 0
+    gruppi = {}
+    for t, w in serie:
+        if giorno_locale(t) in dalle_ore:
+            continue
+        attesi += 1
+        if w is not None:
+            campioni.append((t, w, 1))
+        if passo == 60:
+            punti.append([t, w])
+        else:
             gruppi.setdefault(inizio + (t - inizio) // passo * passo, []).append(w)
-        punti = []
-        for t, ws in sorted(gruppi.items()):
-            buoni = [w for w in ws if w is not None]
-            punti.append([t, round(sum(buoni) / len(buoni)) if buoni else None])
-        minuti_validi, attesi = len(validi), len(serie)
-    stat = statistiche_potenza(validi, fine if passo < 3600 else float('inf'))   # dalle ore: niente "adesso"
+    for t, ws in gruppi.items():
+        buoni = [w for w in ws if w is not None]
+        punti.append([t, round(sum(buoni) / len(buoni)) if buoni else None])
+    for g, punti_ore in dalle_ore.items():
+        presenti = dict(punti_ore)
+        m = mezzanotte_di(g)
+        ore_g = [m + 3600 * h for h in range(round((mezzanotte_locale(m, 1) - m) / 3600)) if m + 3600 * h <= fine]
+        punti.extend([t, presenti.get(t)] for t in ore_g)
+        campioni.extend((t, w, 60) for t, w in punti_ore)
+        attesi += 60 * len(ore_g)
+    punti.sort()
+    campioni.sort()
+    stat = statistiche_potenza(campioni, fine)
     if passato:
         stat['adesso_w'] = None
-    stat.update(minuti=minuti_validi, minuti_attesi=attesi,
-                kwh=round(sum(w for _, w in validi) * (passo if passo == 3600 else 60) / 3600000, 3) if validi else None)
+    stat.update(minuti=sum(p for _, _, p in campioni), minuti_attesi=attesi,
+                kwh=round(sum(w * p for _, w, p in campioni) / 60000, 3) if campioni else None)
     if periodo in ('oggi', '7g'):
         kwh = kwh_giorni_emporia(canale, [g for g in giorni if g <= oggi], dati, oggi)
         if kwh is not None:
             stat['kwh'] = kwh
     return {'passo': passo, 'inizio': inizio, 'fine': asse, 'ultimo': fine, 'punti': punti,
-            'statistiche': stat, 'unita': 'W', 'mancano_giorni': 0}
+            'statistiche': stat, 'unita': 'W', 'mancano_giorni': 0, 'giorni_ore': sorted(dalle_ore)}
 
 def storia_emporia_lunga(canale, periodo, adesso, ultimo_giorno, primo_giorno):
     """30 giorni (la media di ogni ora, in W), un anno e tutto (i kWh di ogni

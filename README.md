@@ -846,8 +846,9 @@ Emporia Energy, e dal 28/11/2026 anche:
   `/riscaldamento`:
   - **1 ora** e **6 ore**: la potenza media di ogni minuto.
   - **Giorno**: da mezzanotte a mezzanotte, medie di 5 minuti. **7 giorni**:
-    medie di mezz'ora. Per un giorno o una settimana di prima dello storico
-    al minuto, le medie di ogni ora (e la pagina lo dice).
+    medie di mezz'ora. Un giorno in cui i minuti coprono meno di metà delle
+    ore del cloud (prima dello storico al minuto, o dopo un'interruzione di
+    più di 7 giorni) viene dalle ore, un punto all'ora, e la pagina lo dice.
   - **30 giorni**: la media di ogni ora. **Anno** e **Tutto** (dal
     14/9/2022): i kWh di ogni giorno, a colonne.
   - Sopra il grafico: adesso, media, picco (sempre sui minuti) ed energia
