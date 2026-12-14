@@ -15,6 +15,9 @@ casa (RESOL_URL nel .env). Questo programma, ogni minuto:
   - in un thread a parte copia lo storico vecchio del DL2, che ha un punto
     ogni 5 minuti dal 10/7/2024, e tiene i riassunti di ogni giorno per i
     grafici di 30 giorni, un anno e tutto (vedi StoricoVecchio);
+  - dai riassunti fa il bilancio della cisterna (calore dentro, entrato,
+    uscito, per quanti giorni basta: vedi cisterna.py) e lo scrive in
+    riscaldamento_storia/bilancio.json, ogni 10 minuti;
   - le pubblica su MQTT per Home Assistant (dispositivo "Riscaldamento
     solare", con MQTT Discovery).
 
@@ -58,12 +61,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import cisterna
+
 DIR_BASE = os.path.dirname(os.path.abspath(__file__))
 FILE_ENV = os.path.join(DIR_BASE, '.env')
 FILE_USCITA = os.path.join(DIR_BASE, 'riscaldamento.json')
 DIR_STORIA = os.path.join(DIR_BASE, 'riscaldamento_storia')    # un file al giorno, vedi Storia
 CARTELLA_RIASSUNTI = 'riassunti'   # in DIR_STORIA: un file al mese, vedi aggiorna_riassunti
 FILE_COPIA = 'storico_vecchio.json'   # in DIR_STORIA: a che punto e' la copia, vedi copia_storico_vecchio
+FILE_BILANCIO = 'bilancio.json'    # in DIR_STORIA: il bilancio della cisterna, vedi aggiorna_bilancio
 
 INTERVALLO_S = 60          # una lettura al minuto: le temperature cambiano piano
 SECONDO_DEL_GIRO = 40      # lontano dal giro di emporia (secondo 15)
@@ -625,6 +631,30 @@ def aggiorna_riassunti(cartella, adesso):
     return rifatti
 
 
+BILANCIO = {}       # l'ultimo bilancio della cisterna, per Home Assistant (vedi aggiorna_bilancio)
+
+
+def leggi_json_o_niente(percorso):
+    try:
+        with open(percorso, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def aggiorna_bilancio(cartella, adesso):
+    """Il bilancio della cisterna dai riassunti di tutti i mesi (cisterna.py):
+    lo scrive in bilancio.json, che il regolatore mostra in /riscaldamento e
+    su Telegram, e lo tiene per Home Assistant. Pochi decimi di secondo."""
+    global BILANCIO
+    mesi = cisterna.leggi_mesi(os.path.join(cartella, CARTELLA_RIASSUNTI), leggi_json_o_niente)
+    bilancio = cisterna.bilancio(cisterna.giorni_da_riassunti(mesi), giorno_di(adesso))
+    bilancio['aggiornato'] = int(adesso)
+    scrivi_json(os.path.join(cartella, FILE_BILANCIO), bilancio)
+    BILANCIO = bilancio
+    return bilancio
+
+
 FINESTRA_PRONTA = threading.Event()     # il giro ha riempito i buchi degli ultimi giorni
 
 
@@ -648,6 +678,10 @@ class StoricoVecchio(threading.Thread):
             aggiorna_riassunti(self.cartella, time.time())
         except Exception as e:
             log(f'Riassunti dello storico: {type(e).__name__}: {e}')
+        try:
+            aggiorna_bilancio(self.cartella, time.time())
+        except Exception as e:
+            log(f'Bilancio della cisterna: {type(e).__name__}: {e}')
 
     def run(self):
         nomi, prossima_copia = None, 0.0
@@ -675,14 +709,21 @@ def attesa_giro(adesso):
 
 # --- Home Assistant via MQTT ----------------------------------------------------
 
-def stato_mqtt(dati):
-    """Il JSON al minuto per Home Assistant: una chiave per sensore."""
+def stato_mqtt(dati, bilancio=None):
+    """Il JSON al minuto per Home Assistant: una chiave per sensore, e il
+    bilancio della cisterna (calore utile e temperatura media dalle sonde di
+    adesso; uscito e autonomia dalla media degli ultimi 7 giorni)."""
     piatto = {'misura': dati.get('misura')}
     for s in dati.get('sensori', []):
         piatto[s['chiave']] = s.get('valore')
     calore = dati.get('calore') or {}
     piatto['calore_oggi'] = calore.get('oggi_kwh')
     piatto['calore_totale'] = calore.get('totale_kwh')
+    adesso = cisterna.adesso(bilancio, cisterna.valori_live(dati)) or {}
+    piatto['cisterna_utile'] = adesso.get('utile')
+    piatto['cisterna_media'] = adesso.get('t_media')
+    piatto['cisterna_autonomia'] = adesso.get('giorni_senza_sole')
+    piatto['cisterna_uscito'] = ((bilancio or {}).get('ultimi_7') or {}).get('uscito')
     return piatto
 
 
@@ -718,6 +759,19 @@ def discovery(dati):
     for chiave, nome in (('calore_oggi', 'Calore dai pannelli oggi'), ('calore_totale', 'Calore dai pannelli in totale')):
         componenti[chiave] = sensore(chiave, nome, device_class='energy', unit_of_measurement='kWh',
                                      state_class='total_increasing', suggested_display_precision=1)
+    # il bilancio della cisterna (cisterna.py)
+    componenti['cisterna_utile'] = sensore('cisterna_utile', 'Calore utile nella cisterna',
+                                           device_class='energy_storage', unit_of_measurement='kWh',
+                                           suggested_display_precision=0)
+    componenti['cisterna_media'] = sensore('cisterna_media', 'Cisterna, temperatura media',
+                                           device_class='temperature', unit_of_measurement='°C',
+                                           suggested_display_precision=1)
+    componenti['cisterna_uscito'] = sensore('cisterna_uscito', 'Calore uscito dalla cisterna (media 7 giorni)',
+                                            unit_of_measurement='kWh/giorno', suggested_display_precision=0,
+                                            icon='mdi:home-thermometer-outline')
+    componenti['cisterna_autonomia'] = sensore('cisterna_autonomia', 'Autonomia della cisterna senza sole',
+                                               device_class='duration', unit_of_measurement='d',
+                                               suggested_display_precision=0)
     return {
         'dev': {'ids': [NODO], 'name': 'Riscaldamento solare', 'mf': 'RESOL',
                 'mdl': 'DeltaSol MX con datalogger DL2 (cisterna in garage)'},
@@ -780,7 +834,7 @@ class Pubblicatore:
             if configurazione != self._discovery:      # al primo giro o se cambia una sonda
                 self._discovery = configurazione
                 self.client.publish(T_DISCOVERY, json.dumps(configurazione), qos=1, retain=True)
-            self.client.publish(T_STATO, json.dumps(stato_mqtt(dati), separators=(',', ':')), qos=1, retain=True)
+            self.client.publish(T_STATO, json.dumps(stato_mqtt(dati, BILANCIO), separators=(',', ':')), qos=1, retain=True)
         except Exception as e:      # MQTT non deve mai fermare il resto
             log(f'MQTT: pubblicazione fallita: {e}')
 

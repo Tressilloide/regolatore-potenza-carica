@@ -84,6 +84,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if
 function ridisegna() {
     if (ultimi) mostra(ultimi);
     disegnaGrafico();
+    if (bilancio) mostraBilancio(bilancio);
 }
 
 function colori() {
@@ -852,18 +853,157 @@ function disegnaGrafico() {
 addEventListener('scroll', () => { $('suggerimento').hidden = true; }, { passive: true });
 dialogo.addEventListener('scroll', () => { $('suggerimento').hidden = true; }, { passive: true });
 
+/* ---------- il bilancio della cisterna ----------
+   Da /api/riscaldamento/bilancio: riscaldamento.py lo rifa' ogni 10 minuti dai
+   riassunti dei giorni (cisterna.py), il regolatore aggiunge i numeri di
+   adesso. Il grafico: il calore utile a fine di ogni giorno, una linea per
+   stagione (da settembre ad agosto), per vedere dove si e' rispetto agli
+   inverni passati. */
+const BILANCIO_OGNI_MS = 10 * 60000;
+const MESI_STAGIONE = ['set', 'ott', 'nov', 'dic', 'gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago'];
+/* il giorno della stagione in cui comincia ogni mese (anno non bisestile) */
+const INIZIO_MESE = [0, 30, 61, 91, 122, 153, 181, 212, 242, 273, 303, 334];
+const ANNI_FA = { 1: 'un anno fa', 2: 'due anni fa', 3: 'tre anni fa' };
+let bilancio = null, graficoBilancio = null;
+
+function dataDellaStagione(stagione, i) {
+    const d = new Date(Number(stagione.slice(0, 4)), 8, 1);
+    d.setDate(d.getDate() + i);
+    return d;
+}
+const dataIso = g => dataAnno(new Date(g + 'T12:00:00').getTime() / 1000);
+
+async function aggiornaBilancio() {
+    try {
+        const r = await fetch('/api/riscaldamento/bilancio', { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        const d = await r.json();
+        if (!d.attivo) return;
+        bilancio = d;
+        mostraBilancio(d);
+    } catch (e) { /* resta l'ultimo: lo dice l'eta' */ }
+}
+
+function mostraBilancio(d) {
+    $('s_bilancio').hidden = false;
+    const a = d.adesso || {}, sett = d.ultimi_7, prima = (d.stesso_giorno || [])[0];
+    testo('b_utile', manca(a.utile) ? '--' : nf0.format(a.utile));
+    testo('b_utile_sotto', `kWh utili, sopra i ${nf0.format(d.soglia_utile)} °C` +
+        (manca(a.utile) ? '' : ` · ${nf0.format(100 * a.utile / a.pieno)}% del pieno`));
+    testo('b_giorni', manca(a.giorni_senza_sole) ? '--' : nf0.format(a.giorni_senza_sole));
+    testo('b_giorni_sotto', manca(a.giorni_senza_sole) ? 'giorni senza sole' :
+        'giorni senza sole · ' + (a.si_carica ? 'col sole di questi giorni si carica'
+            : `col sole di questi giorni ${nf0.format(a.giorni_col_sole)}`));
+    testo('b_uscito', sett ? nf0.format(sett.uscito) : '--');
+    testo('b_uscito_sotto', sett ? `kWh usciti al giorno, in 7 giorni · entrati ${nf0.format(sett.entrato)}` : 'kWh usciti al giorno');
+    testo('b_anno', prima ? nf0.format(prima.utile) : '--');
+    testo('b_anno_sotto', prima ? `kWh ${ANNI_FA[prima.anni] || prima.giorno.slice(0, 4)}, lo stesso giorno` : 'un anno fa');
+    testo('b_eta', d.aggiornato ? 'calcolato alle ' + ora(d.aggiornato) : '');
+
+    const minimi = (d.minimi || []).filter(m => m.completa);
+    $('b_nota').textContent =
+        `Utile: l'acqua sopra i ${nf0.format(d.soglia_utile)} °C, strato per strato, con la cisterna da ${nf0.format(d.volume_m3)} m³ ` +
+        `(un grado di tutta l'acqua sono ${nf0.format(d.kwh_per_grado)} kWh). Uscito: la casa più le dispersioni della cisterna, ` +
+        `che non si possono separare perché sul circuito della casa non c'è un contacalorie` +
+        (manca(d.estate_uscito_giorno) ? '. ' : `; d'estate, quando la casa non scalda, escono comunque circa ${nf0.format(d.estate_uscito_giorno)} kWh al giorno. `) +
+        'Su un giorno solo l’uscito non è affidabile (l’acqua si stratifica), su una settimana sì. ' +
+        (minimi.length ? 'Il punto più basso degli inverni passati: ' +
+            minimi.map(m => `${nf0.format(m.utile)} kWh il ${dataIso(m.giorno)} (${nf1.format(m.t_media)} °C in media)`).join(', ') + '.' : '');
+    tabellaBilancio(d);
+    disegnaBilancio(d);
+}
+
+function tabellaBilancio(d) {
+    const t = $('b_tabella');
+    t.textContent = '';
+    const testa = t.createTHead().insertRow();
+    ['Mese', 'Entrato', 'Uscito', 'Al giorno', 'Media a fine mese', 'Utile a fine mese'].forEach(x => testa.appendChild(elemento('th', '', x)));
+    const corpo = t.createTBody();
+    [...(d.mesi || [])].reverse().forEach(m => {
+        const r = corpo.insertRow();
+        const nome = new Date(m.mese + '-15T12:00:00').toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+        [nome + (m.giorni && m.mese === (d.oggi || '').slice(0, 7) ? ` (${m.giorni} giorni)` : ''),
+         manca(m.entrato) ? '--' : nf0.format(m.entrato) + ' kWh',
+         manca(m.uscito) ? '--' : nf0.format(m.uscito) + ' kWh',
+         manca(m.uscito_giorno) ? '--' : nf0.format(m.uscito_giorno) + ' kWh',
+         manca(m.t_media_fine) ? '--' : nf1.format(m.t_media_fine) + ' °C',
+         manca(m.utile_fine) ? '--' : nf0.format(m.utile_fine) + ' kWh'].forEach(x => r.insertCell().textContent = x);
+    });
+}
+
+function disegnaBilancio(d) {
+    if (!window.Chart) return;
+    const col = colori();
+    /* dalla stagione in corso all'indietro: rossa, poi le altre sempre piu' chiare */
+    const stagioni = Object.keys(d.stagioni || {}).sort().reverse()
+        .filter((s, i) => i === 0 || d.stagioni[s].length >= 60).slice(0, 4);
+    const tinte = [col.caldo, col.casa, col.freddo, col.testo3];
+    const datasets = stagioni.map((s, i) => ({
+        label: s.replace('-', '/'), stagione: s,
+        data: d.stagioni[s].map(([x, y]) => ({ x, y })),
+        borderColor: tinte[i], backgroundColor: tinte[i], borderWidth: i === 0 ? 2.5 : 1.6,
+        pointRadius: 0, pointHoverRadius: 3, tension: 0, spanGaps: false, order: i,
+    }));
+    graficoBilancio?.destroy();
+    graficoBilancio = new Chart($('b_canvas'), {
+        type: 'line',
+        data: { datasets },
+        options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            interaction: { mode: 'x', intersect: false },
+            plugins: {
+                legend: { display: false },
+                tooltip: {
+                    callbacks: {
+                        title: v => v.length ? dataDellaStagione(stagioni[0], v[0].parsed.x).toLocaleDateString('it-IT', { day: 'numeric', month: 'long' }) : '',
+                        label: v => ` ${v.dataset.label}: ${nf0.format(v.parsed.y)} kWh`,
+                    },
+                },
+            },
+            scales: {
+                x: { type: 'linear', min: 0, max: 365,
+                     afterBuildTicks: asse => { asse.ticks = INIZIO_MESE.map(value => ({ value })); },
+                     ticks: { color: col.testo3, font: { size: 11 }, maxRotation: 0, autoSkip: true,
+                              callback: v => MESI_STAGIONE[INIZIO_MESE.indexOf(v)] ?? '' },
+                     grid: { color: col.griglia, drawTicks: false }, border: { color: col.asse } },
+                y: { beginAtZero: true,
+                     title: { display: true, text: 'kWh utili', color: col.testo3, font: { size: 11 } },
+                     ticks: { color: col.testo3, font: { size: 11 }, maxTicksLimit: 5, callback: v => nf0.format(v) },
+                     grid: { color: col.griglia, drawTicks: false }, border: { display: false } },
+            },
+        },
+    });
+    const legenda = $('b_legenda');
+    legenda.textContent = '';
+    datasets.forEach((ds, i) => {
+        const li = elemento('li');
+        const tinta = elemento('i');
+        tinta.style.background = ds.borderColor;
+        li.append(tinta, `${ds.label}${i === 0 ? ' (questa)' : ''}`);
+        legenda.appendChild(li);
+    });
+    $('b_canvas').setAttribute('aria-label', 'Calore utile nella cisterna giorno per giorno, una linea per stagione da settembre ad agosto: ' +
+        datasets.map(ds => ds.label).join(', ') + '. I numeri mese per mese sono nella tabella sotto.');
+}
+
 /* ---------- avvio e ritmo: a pagina nascosta non si chiede niente ---------- */
 mostraPeriodo();
 aggiorna();
-let timer = null;
-function avvia() { clearInterval(timer); timer = setInterval(aggiorna, INTERVALLO_MS); }
+aggiornaBilancio();
+let timer = null, timerBilancio = null;
+function avvia() {
+    clearInterval(timer); timer = setInterval(aggiorna, INTERVALLO_MS);
+    clearInterval(timerBilancio); timerBilancio = setInterval(aggiornaBilancio, BILANCIO_OGNI_MS);
+}
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
         clearInterval(timer);
+        clearInterval(timerBilancio);
         clearInterval(timerGrafico);
         return;
     }
     aggiorna();
+    aggiornaBilancio();
     avvia();
     if (scelto) {
         aggiornaGrafico();

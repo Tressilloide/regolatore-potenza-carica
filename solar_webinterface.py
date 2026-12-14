@@ -41,6 +41,8 @@ from pianificatore import (Pianificatore, MODALITA, NOMI_MODALITA, prossima_scad
                            interpreta_orario, PRESET_BASE, valida_preset, preset_attivo,
                            descrivi_preset)
 from previsione import Previsione
+from sorveglianza_fv import SorveglianzaFV, testo_evento as testo_evento_fv
+import cisterna as bilancio_cisterna
 from ponte_mqtt import PonteMQTT
 import statistiche
 
@@ -170,6 +172,7 @@ DIR_EMPORIA_STORIA = os.path.join(DIR_BASE, 'emporia_storia')   # storico al min
 # Scritti da riscaldamento.py (la cisterna solare in garage), anche lui a parte
 FILE_RISCALDAMENTO = os.path.join(DIR_BASE, 'riscaldamento.json')
 DIR_RISCALDAMENTO_STORIA = os.path.join(DIR_BASE, 'riscaldamento_storia')
+FILE_BILANCIO_CISTERNA = os.path.join(DIR_RISCALDAMENTO_STORIA, 'bilancio.json')   # vedi cisterna.py
 
 # Stato condiviso per la Web UI e Telegram
 SYSTEM_STATE = {
@@ -501,10 +504,39 @@ def check_auth(update: Update) -> bool:
 
 STATI_RISCALDAMENTO = {'interrotta': 'interrotta', 'cortocircuito': 'in corto', 'assente': 'assente'}
 
-def testo_riscaldamento(dati, adesso=None):
+def migliaia(x):
+    return f"{x:,.0f}".replace(',', '.')
+
+def righe_bilancio_cisterna(dati, bilancio):
+    """Le righe del bilancio della cisterna (cisterna.py) per /riscaldamento:
+    calore utile, per quanti giorni basta, entrato e uscito negli ultimi 7
+    giorni, lo stesso giorno degli anni prima."""
+    adesso = bilancio_cisterna.adesso(bilancio, bilancio_cisterna.valori_live(dati))
+    if not adesso:
+        return []
+    righe = [f"*Nella cisterna* {migliaia(adesso['utile'])} kWh utili, sopra i "
+             f"{bilancio_cisterna.SOGLIA_UTILE:.0f} °C ({100 * adesso['utile'] / adesso['pieno']:.0f}% "
+             f"di quando è tutta a 90 °C)"]
+    if adesso.get('giorni_senza_sole') is not None:
+        col_sole = ("col sole di questi giorni si sta caricando" if adesso.get('si_carica')
+                    else f"col sole di questi giorni circa {adesso['giorni_col_sole']:.0f}")
+        righe.append(f"Senza sole basta per circa {adesso['giorni_senza_sole']:.0f} giorni; {col_sole}")
+    sett = (bilancio or {}).get('ultimi_7')
+    if sett:
+        righe.append(f"Ultimi 7 giorni: entrati {sett['entrato']:.0f} kWh al giorno, "
+                     f"usciti {sett['uscito']:.0f} (casa e dispersioni)")
+    prima = (bilancio or {}).get('stesso_giorno') or []
+    if prima:
+        nomi = {1: 'un anno fa', 2: 'due anni fa', 3: 'tre anni fa'}
+        righe.append("Lo stesso giorno: " + " · ".join(
+            f"{nomi.get(p.get('anni'), p['giorno'][:4])} {migliaia(p['utile'])} kWh" for p in prima))
+    return righe
+
+def testo_riscaldamento(dati, adesso=None, bilancio=None):
     """Il messaggio di /riscaldamento: la cisterna solare come l'ha scritta
     riscaldamento.py (servizio a parte). La cisterna in un blocco di codice,
-    dall'alto in basso."""
+    dall'alto in basso. Con il bilancio (bilancio.json, cisterna.py) anche
+    quanto calore c'e' e per quanti giorni basta."""
     adesso = adesso or time.time()
     esc = lambda t: ''.join('\\' + c if c in '_*`[' else c for c in str(t))
     sonde = {x.get('chiave'): x for x in (dati or {}).get('sensori') or [] if isinstance(x, dict)}
@@ -540,6 +572,13 @@ def testo_riscaldamento(dati, adesso=None):
               f"*Calore dal sole oggi* {gradi(calore)} kWh",
               f"*Casa* mandata {gradi(v('t3'))} °C, ritorno {gradi(v('t17'))} °C · pompa {pompa('r3')}",
               ""]
+    try:
+        bil = righe_bilancio_cisterna(dati, bilancio)
+    except Exception as e:      # il bilancio non deve togliere il resto del messaggio
+        log_throttled('bilancio_telegram', f"[RISCALDAMENTO] Bilancio della cisterna: {e}", 3600)
+        bil = []
+    if bil:
+        righe += bil + [""]
     tabella = [f"{'Cisterna':<17} {'°C':>8}"]
     for x in cisterna:
         nome = f"{x.get('nome', '').replace('Cisterna ', '')} {x.get('sigla', '')}"
@@ -551,7 +590,9 @@ def testo_riscaldamento(dati, adesso=None):
 async def cmd_riscaldamento(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """La cisterna solare in garage, dal file di riscaldamento.py."""
     if not check_auth(update): return
-    await update.message.reply_text(testo_riscaldamento(leggi_json(FILE_RISCALDAMENTO, {})), parse_mode='Markdown')
+    await update.message.reply_text(testo_riscaldamento(leggi_json(FILE_RISCALDAMENTO, {}),
+                                                        bilancio=leggi_json(FILE_BILANCIO_CISTERNA, {})),
+                                    parse_mode='Markdown')
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
@@ -860,6 +901,30 @@ def aggiorna_previsione(forza=False):
         previsione_instance.impara_perdita(passati[-20:])
         _previsione['riepilogo'] = previsione_instance.riepilogo()
     return _previsione['riepilogo']
+
+# --- Il fotovoltaico non produce quando dovrebbe (sorveglianza_fv.py) ----------
+sorveglianza_fv_instance = SorveglianzaFV()
+_sorveglianza_fv = {'sereno_t': 0.0, 'ultimo_ts': None}
+
+def controlla_fotovoltaico(adesso=None):
+    """Dal thread periodico: passa alla sorveglianza l'ultimo pacchetto
+    'electricity' del sensore (una volta sola: arriva ogni 60 s) e manda su
+    Telegram quello che ne esce. La giornata serena di ogni ora si rifa'
+    ogni ora dalle statistiche."""
+    adesso = adesso or time.time()
+    if adesso - _sorveglianza_fv['sereno_t'] >= 3600:
+        _sorveglianza_fv['sereno_t'] = adesso
+        giorni, oggi = giorni_statistiche()
+        sorveglianza_fv_instance.aggiorna_sereno(giorni, oggi)
+    ts, fasi = SYSTEM_STATE.get('ULTIMA_LETTURA_FASI'), SYSTEM_STATE.get('MONITOR_FASI')
+    if not ts or not fasi or len(fasi) < 6 or ts == _sorveglianza_fv['ultimo_ts']:
+        return
+    _sorveglianza_fv['ultimo_ts'] = ts
+    evento = sorveglianza_fv_instance.campione(ts, sum(fasi[3:6]))
+    if evento:
+        messaggio = testo_evento_fv(*evento)
+        log_msg(f"[FOTOVOLTAICO] {messaggio}")
+        notifica(messaggio)
 
 def sole_atteso(da, a):
     """Per il pianificatore: kWh di sole attesi per l'auto fra due istanti."""
@@ -2058,6 +2123,17 @@ def api_riscaldamento():
     dati = leggi_json(FILE_RISCALDAMENTO, {})
     dati.update(success=True, attivo=bool(dati), adesso=time.time())
     return jsonify(dati)
+
+@app.route('/api/riscaldamento/bilancio')
+def api_riscaldamento_bilancio():
+    """Il bilancio della cisterna (cisterna.py) come l'ha scritto
+    riscaldamento.py ogni 10 minuti, piu' i numeri di adesso dalle sonde in
+    diretta: calore utile e per quanti giorni basta."""
+    bilancio = leggi_json(FILE_BILANCIO_CISTERNA, {})
+    bilancio['adesso'] = bilancio_cisterna.adesso(
+        bilancio, bilancio_cisterna.valori_live(leggi_json(FILE_RISCALDAMENTO, {})))
+    bilancio.update(success=True, attivo='mesi' in bilancio, oggi=statistiche.giorno_di(time.time()))
+    return jsonify(bilancio)
 
 # Grafici di /riscaldamento: (durata, passo dei punti). 'oggi' va da mezzanotte,
 # '7g' dalla mezzanotte di 6 giorni fa: dallo storico al minuto. '30g', 'mese',
@@ -4675,6 +4751,12 @@ def thread_periodico(wallbox):
                     log_msg(f"[LIMITE] In attesa dalla scelta del preset: {messaggio}")
         except Exception as e:
             log_msg(f"[ERRORE] limite in attesa: {e}")
+
+        # --- Il fotovoltaico non produce col sole: inverter fermo? ---
+        try:
+            controlla_fotovoltaico(adesso)
+        except Exception as e:
+            log_msg(f"[ERRORE] sorveglianza del fotovoltaico: {e}")
 
         # --- Ricarica finita da mezz'ora: una notifica sola ---
         try:

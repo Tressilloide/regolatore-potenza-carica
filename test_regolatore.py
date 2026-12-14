@@ -7,6 +7,7 @@ Nessun test tocca la rete, la colonnina o i file del servizio: i file di
 stato vanno in una cartella temporanea.
 """
 import asyncio
+import datetime
 import gzip
 import json
 import os
@@ -25,6 +26,8 @@ from regolatore_classico import RegolatoreClassico
 import statistiche
 import emporia
 import riscaldamento
+import cisterna
+from sorveglianza_fv import SorveglianzaFV, testo_evento
 
 
 class Orologio:
@@ -1355,6 +1358,171 @@ _notifica_vera = sw.notifica if sw else None
 
 
 @unittest.skipIf(sw is None, MOTIVO)
+def giorno_sereno(g, picco_wh=8000, quota=1.0):
+    """Un record di statistiche.py: sole dalle 8 alle 17, con il picco a mezzogiorno."""
+    ore = [[0, 500, 0, 500, 0, 0] for _ in range(24)]
+    for h in range(8, 18):
+        ore[h][0] = round(picco_wh * quota * (1 - abs(h - 12.5) / 5.5))
+    return {'g': g, 'n': 1440, 'ore': ore}
+
+
+class TestSorveglianzaFV(unittest.TestCase):
+    """Il fotovoltaico non produce col sole: inverter fermo (22-23/8/2026)."""
+
+    def nuova(self):
+        s = SorveglianzaFV()
+        giorni = {f'2026-08-{d:02d}': giorno_sereno(f'2026-08-{d:02d}') for d in range(1, 21)}
+        s.aggiorna_sereno(giorni, '2026-08-22')
+        return s
+
+    def minuti(self, s, da, a, watt, passo=60):
+        eventi = []
+        t = da
+        while t < a:
+            e = s.campione(t, watt(t) if callable(watt) else watt)
+            if e:
+                eventi.append((t, e))
+            t += passo
+        return eventi
+
+    def test_inverter_fermo_tutto_il_giorno(self):
+        with ora_italiana():
+            s = self.nuova()
+            # ore buone: quelle centrali, in cui il sereno da' almeno meta' del picco
+            self.assertEqual([h for h in range(24) if s.ora_buona(time.mktime((2026, 8, 22, h, 30, 0, 0, 0, -1)))],
+                             list(range(10, 16)))
+            notte = time.mktime((2026, 8, 22, 0, 0, 0, 0, 0, -1))
+            eventi = self.minuti(s, notte, notte + 2 * 86400, 0)
+            tipi = [(time.strftime('%d %H:%M', time.localtime(t)), e[0]) for t, e in eventi]
+            # un'ora dopo l'inizio delle ore buone, poi una volta al giorno
+            self.assertEqual(tipi, [('22 11:00', 'fermo'), ('23 11:00', 'ancora')])
+            self.assertIn('Il fotovoltaico non produce', testo_evento(*eventi[0][1]))
+            self.assertIn('ancora fermo', testo_evento(*eventi[1][1]))
+            self.assertEqual(s.stato(), {'fermo_dal': time.mktime((2026, 8, 22, 10, 0, 0, 0, 0, -1))})
+            # riparte: un messaggio, con quanto e' stato fermo
+            t = time.mktime((2026, 8, 24, 9, 10, 0, 0, 0, -1))
+            e = s.campione(t, 900)
+            self.assertEqual(e[0], 'ripartito')
+            self.assertIn('ripartito', testo_evento(*e))
+            self.assertIsNone(s.stato())
+
+    def test_cielo_coperto_e_notte_non_sono_un_guasto(self):
+        with ora_italiana():
+            s = self.nuova()
+            giorno = time.mktime((2026, 8, 22, 0, 0, 0, 0, 0, -1))
+            # coperto: qualche centinaio di watt nelle ore centrali, zero la mattina presto
+            # (nebbia), la sera e la notte
+            watt = lambda t: 250 if 10 <= time.localtime(t).tm_hour < 16 else 0
+            self.assertEqual(self.minuti(s, giorno, giorno + 3 * 86400, watt), [])
+
+    def test_mattina_che_non_parte_e_buchi_del_sensore(self):
+        with ora_italiana():
+            s = self.nuova()
+            nove = time.mktime((2026, 8, 22, 10, 0, 0, 0, 0, -1))
+            # fermo dalle 10 alle 10:59: non basta
+            self.assertEqual(self.minuti(s, nove, nove + 3600, 0), [])
+            self.assertIsNone(s.campione(nove + 3600, 3000))
+            # un buco di 10 minuti nel sensore fa ricominciare il conto
+            self.assertEqual(self.minuti(s, nove + 7200, nove + 7200 + 1800, 0), [])
+            self.assertEqual(self.minuti(s, nove + 7200 + 2400, nove + 7200 + 2400 + 3540, 0), [])
+            self.assertIsNotNone(s.campione(nove + 7200 + 2400 + 3600, 0))
+
+    def test_il_sereno_non_sparisce_coi_giorni_a_zero(self):
+        s = SorveglianzaFV()
+        giorni = {f'2026-08-{d:02d}': giorno_sereno(f'2026-08-{d:02d}') for d in range(1, 8)}
+        giorni.update({f'2026-08-{d:02d}': giorno_sereno(f'2026-08-{d:02d}', quota=0) for d in range(8, 30)})
+        s.aggiorna_sereno(giorni, '2026-08-30')
+        self.assertGreater(s.sereno[12], 7000)      # dai giorni buoni, prima del fermo
+        s.aggiorna_sereno({}, '2026-08-30')
+        self.assertEqual(max(s.sereno), 0)          # senza storia niente ore buone, niente avvisi
+
+
+def giorno_cisterna(g, t_fine, entrato):
+    """Un giorno dei riassunti di riscaldamento.py: la cisterna a t_fine
+    (tutte le sonde uguali, T8 assente) all'ultima ora, e il calore del giorno."""
+    ore = {k: [t_fine + 1] * 23 + [t_fine] for k in cisterna.SONDE if k != 't8'}
+    return {'s': {'calore': {'hi': entrato}}}, ore
+
+
+class TestCisterna(unittest.TestCase):
+    def test_strati_e_calore(self):
+        st = cisterna.strati({'t6': 70, 't2': 66, 't10': 62, 't9': 60, 't8': None, 't7': 50, 't4': 40})
+        self.assertEqual(st, [70.0, 66.0, 62.0, 60.0, 55.0, 50.0, 40.0])      # T8 dalle vicine
+        self.assertEqual(cisterna.strati({'t6': -888.8, 't2': 66, 't10': 62, 't9': 60, 't7': 50, 't4': 40})[0], 66.0)
+        self.assertIsNone(cisterna.strati({'t6': 70, 't2': 66, 't10': 62}))   # troppe sonde mancanti
+        self.assertIsNone(cisterna.strati({'t6': 70, 't2': 66, 't10': 62, 't9': None, 't7': 50, 't4': 40}))  # due di fila
+        k = cisterna.kwh_per_grado()
+        self.assertAlmostEqual(k, 69.78)
+        # utile: strato per strato sopra i 25 gradi; il fondo a 20 non conta
+        st = [45.0] * 6 + [20.0]
+        self.assertAlmostEqual(cisterna.calore(st, 25), 6 * 20 * k / 7)
+        self.assertAlmostEqual(cisterna.calore([61.0] * 7) - cisterna.calore([60.0] * 7), k)
+
+    def test_bilancio(self):
+        k = cisterna.kwh_per_grado()
+        mesi, t = {}, 90.0
+        d = datetime.date(2025, 11, 20)
+        while d <= datetime.date(2026, 12, 13):
+            g = d.isoformat()
+            entrato = 40.0
+            t += (entrato - 44.0) / k            # escono 44 kWh al giorno
+            giorno, ore = giorno_cisterna(g, round(t, 4), entrato)
+            mesi.setdefault(g[:7], {'giorni': {}, 'ore': {}})
+            mesi[g[:7]]['giorni'][g], mesi[g[:7]]['ore'][g] = giorno, ore
+            d += datetime.timedelta(days=1)
+        # un giorno senza calore: i periodi che lo comprendono non si contano
+        mesi['2026-03']['giorni']['2026-03-10'] = {'s': {}}
+        giorni = cisterna.giorni_da_riassunti(mesi)
+        b = cisterna.bilancio(giorni, '2026-12-14')
+        self.assertEqual(b['ultimi_7'], {'da': '2026-12-07', 'a': '2026-12-13', 'entrato': 40.0, 'uscito': 44.0})
+        nov = next(m for m in b['mesi'] if m['mese'] == '2026-11')
+        self.assertEqual((nov['giorni'], nov['entrato'], nov['uscito'], nov['uscito_giorno']), (30, 1200, 1320, 44.0))
+        self.assertIsNone(next(m for m in b['mesi'] if m['mese'] == '2026-03')['uscito'])
+        self.assertIsNone(b['mesi'][0]['uscito'])            # novembre 2025: manca la fine di ottobre
+        self.assertEqual(b['mesi'][-1]['giorni'], 13)         # dicembre fino a ieri
+        self.assertEqual([p['anni'] for p in b['stesso_giorno']], [1])
+        self.assertEqual(sorted(b['stagioni']), ['2025-26', '2026-27'])
+        self.assertEqual(b['stagioni']['2026-27'][0][0], 0)   # il 1 settembre
+        # il punto piu' basso: l'ultimo giorno, la cisterna scende sempre
+        self.assertEqual(b['minimi'][-1]['giorno'], '2026-12-13')
+        # adesso: utile e giorni senza sole al ritmo della settimana
+        a = cisterna.adesso(b, {k2: 45.0 for k2 in cisterna.SONDE})
+        self.assertEqual(a['utile'], round(20 * k))
+        self.assertAlmostEqual(a['giorni_senza_sole'], round(20 * k / 44, 1))
+        self.assertAlmostEqual(a['giorni_col_sole'], round(20 * k / 4, 1))
+        self.assertFalse(a['si_carica'])
+        self.assertIsNone(cisterna.adesso(b, {}))
+
+    def test_mqtt_della_cisterna(self):
+        dati = {'misura': 1, 'calore': {'oggi_kwh': 3.0, 'totale_kwh': 100.0},
+                'sensori': [{'chiave': k, 'valore': 50.0, 'nome': 'Cisterna', 'sigla': k.upper(), 'tipo': 'temperatura',
+                             'stato': 'ok'} for k in cisterna.SONDE if k != 't8']}
+        bil = {'ultimi_7': {'entrato': 10.0, 'uscito': 50.0}}
+        piatto = riscaldamento.stato_mqtt(dati, bil)
+        self.assertEqual((piatto['cisterna_media'], piatto['cisterna_uscito']), (50.0, 50.0))
+        self.assertEqual(piatto['cisterna_utile'], round(25 * cisterna.kwh_per_grado()))
+        self.assertAlmostEqual(piatto['cisterna_autonomia'], round(piatto['cisterna_utile'] / 50, 1))
+        self.assertIsNone(riscaldamento.stato_mqtt(dati)['cisterna_uscito'])     # senza bilancio
+        cmps = riscaldamento.discovery(dati)['cmps']
+        self.assertEqual(cmps['cisterna_utile']['device_class'], 'energy_storage')
+        self.assertEqual(cmps['cisterna_autonomia']['unit_of_measurement'], 'd')
+
+    def test_bilancio_su_file(self):
+        with ora_italiana(), tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'riassunti'))
+            mese = {'giorni': {}, 'ore': {}}
+            for i, t in enumerate((60.0, 59.5, 59.0, 58.5, 58.0, 57.5, 57.0, 56.5, 56.0)):
+                g = f'2026-12-0{i + 1}'
+                mese['giorni'][g], mese['ore'][g] = giorno_cisterna(g, t, 20.0)
+            with open(os.path.join(d, 'riassunti', '2026-12.json'), 'w') as f:
+                json.dump(mese, f)
+            b = riscaldamento.aggiorna_bilancio(d, time.mktime((2026, 12, 10, 12, 0, 0, 0, 0, -1)))
+            with open(os.path.join(d, 'bilancio.json')) as f:
+                self.assertEqual(json.load(f), b)
+            self.assertEqual(b['ultimi_7']['uscito'], round(20 + 0.5 * cisterna.kwh_per_grado(), 1))
+            self.assertIs(riscaldamento.BILANCIO, b)
+
+
 class TestServizio(unittest.TestCase):
     def setUp(self):
         self.cartella = tempfile.TemporaryDirectory()
@@ -2291,10 +2459,25 @@ class TestServizio(unittest.TestCase):
         self.assertRegex(testo, r'in cima T6 +71,5\n')
         self.assertRegex(testo, r'medio-bassa T8 +in corto\n')
         self.assertNotIn('bassa T7', testo)                 # ingresso non usato
+        bil = {'ultimi_7': {'entrato': 20.0, 'uscito': 60.0},
+               'stesso_giorno': [{'giorno': '2025-11-28', 'anni': 1, 'utile': 1800, 't_media': 50.0}]}
+        piena = {'misura': adesso, 'aggiornato': adesso,
+                 'sensori': [{'chiave': k, 'valore': 50.0, 'gruppo': 'cisterna', 'stato': 'ok', 'nome': 'Cisterna',
+                              'sigla': k.upper()} for k in cisterna.SONDE if k != 't8']}
+        testo = sw.testo_riscaldamento(piena, adesso + 30, bilancio=bil)
+        self.assertRegex(testo, r'\*Nella cisterna\* [\d.]+ kWh utili')
+        for pezzo in ('Senza sole basta per circa', 'usciti 60 (casa e dispersioni)', 'un anno fa 1.800 kWh'):
+            self.assertIn(pezzo, testo)
+        with open(os.path.join(self.cartella.name, 'bilancio.json'), 'w') as f:
+            json.dump(dict(bil, mesi=[], volume_m3=60), f)
+        with mock.patch.object(sw, 'FILE_BILANCIO_CISTERNA', os.path.join(self.cartella.name, 'bilancio.json')), \
+                mock.patch.object(sw, 'FILE_RISCALDAMENTO', os.path.join(self.cartella.name, 'non_esiste.json')):
+            r = client.get('/api/riscaldamento/bilancio').get_json()
+            self.assertEqual((r['success'], r['attivo'], r['adesso'], r['ultimi_7']['uscito']), (True, True, None, 60.0))
         self.assertIn('Nessun dato', sw.testo_riscaldamento({}))
         self.assertIn('non risponde', sw.testo_riscaldamento({'errore': 'URLError: timed out', 'aggiornato': None}))
         pagina = client.get('/riscaldamento').get_data(as_text=True)
-        for pezzo in ('id="schema"', 'id="dialogo"', 'data-sensore="cisterna"', 'riscaldamento.js'):
+        for pezzo in ('id="schema"', 'id="dialogo"', 'data-sensore="cisterna"', 'riscaldamento.js', 'id="s_bilancio"'):
             self.assertIn(pezzo, pagina)
 
     def test_riscaldamento_periodi_lunghi_e_passato(self):

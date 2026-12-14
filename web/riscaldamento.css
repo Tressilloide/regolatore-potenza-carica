@@ -97,6 +97,10 @@
 .circuiti .barra > i.b-sole { background: var(--sole); }
 
 /* ---------- grafico ---------- */
+/* il bilancio della cisterna: una linea per stagione, da settembre ad agosto */
+.grafico-bilancio { height: 240px; margin-top: 2px; }
+@media (max-width: 520px) { .grafico-bilancio { height: 210px; } }
+#s_bilancio .g-legenda { margin: 8px 0 0; }
 .g-legenda { list-style: none; margin: -4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .76rem; color: var(--testo-2); }
 .g-legenda li { display: flex; align-items: center; gap: 6px; }
 .g-legenda i { width: 14px; height: 3px; border-radius: 2px; }

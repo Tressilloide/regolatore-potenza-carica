@@ -191,6 +191,26 @@
             <p class="nota">Tocca una sonda, una pompa o un riquadro per il grafico. Rosso: acqua calda verso la cisterna o la casa; blu: il ritorno. Nella cisterna ci sono due serpentine: con la valvola R2 chiusa l’acqua dei pannelli passa da quella alta, con R2 aperta da quella bassa; l’altra, coi suoi tubi, è grigia. Il tratteggio si muove quando la pompa del circuito è accesa.</p>
         </section>
 
+        <!-- Il bilancio della cisterna (cisterna.py): lo scrive riscaldamento.py ogni 10 minuti -->
+        <section class="scheda" aria-labelledby="t_bilancio" id="s_bilancio" hidden>
+            <div class="scheda-testa"><h2 id="t_bilancio">Il calore nella cisterna</h2><span class="nota" id="b_eta"></span></div>
+            <div class="riquadri riquadri-4">
+                <div class="riquadro"><b id="b_utile">--</b><span id="b_utile_sotto">kWh utili, sopra i 25 °C</span></div>
+                <div class="riquadro"><b id="b_giorni">--</b><span id="b_giorni_sotto">giorni senza sole</span></div>
+                <div class="riquadro"><b id="b_uscito">--</b><span id="b_uscito_sotto">kWh usciti al giorno</span></div>
+                <div class="riquadro"><b id="b_anno">--</b><span id="b_anno_sotto">un anno fa</span></div>
+            </div>
+            <div class="grafico grafico-bilancio">
+                <canvas id="b_canvas" role="img" aria-label="Calore utile nella cisterna giorno per giorno, una linea per stagione"></canvas>
+            </div>
+            <ul class="g-legenda" id="b_legenda"></ul>
+            <p class="nota" id="b_nota"></p>
+            <details class="tabella-dati">
+                <summary>Mese per mese</summary>
+                <div class="tabella-scorri"><table id="b_tabella"></table></div>
+            </details>
+        </section>
+
         <section class="scheda" aria-labelledby="t_sonde">
             <div class="scheda-testa"><h2 id="t_sonde">Sonde, pompe e valvole</h2></div>
             <div id="gruppi"></div>
