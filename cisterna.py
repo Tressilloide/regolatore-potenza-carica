@@ -18,9 +18,9 @@ giornate di sole contro quanto si e' alzata la temperatura) si ricavano
   Uscito                 entrato meno quanto e' cresciuto il calore nella
                          cisterna. E' la casa PIU' le dispersioni della
                          cisterna, che non si possono separare: sul circuito
-                         della casa non c'e' un contacalorie, e d'estate,
-                         quando la casa non chiede niente, escono comunque
-                         30-60 kWh al giorno.
+                         della casa non c'e' un contacalorie, e da giugno a
+                         settembre, quando la casa non chiede niente, escono
+                         comunque 41-62 kWh al giorno.
 
 Su un giorno solo l'uscito balla (l'acqua si stratifica e le sonde la vedono
 a modo loro), su una settimana o un mese torna: per questo si mostrano le

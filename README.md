@@ -18,7 +18,10 @@ una pagina con i 16 circuiti di casa misurati dai sensori Emporia (4.16), con
 il grafico di ogni circuito (dal 12 dicembre 2026 da un'ora a tutto lo
 storico, dal settembre 2022, come quelli del riscaldamento). Dal 2 dicembre 2026 c'è anche la pagina del
 riscaldamento solare, la cisterna in garage con la sua centralina RESOL
-(4.17).
+(4.17). Dal 14 dicembre 2026 quella pagina ha anche il bilancio della
+cisterna (quanto calore c'è, quanto ne entra e ne esce, per quanti giorni
+basta), e se il fotovoltaico non produce nelle ore centrali arriva un avviso
+su Telegram (4.11).
 
 ---
 
@@ -163,6 +166,8 @@ File principali:
 | `solar_webinterface.py` | Il servizio: lettura del sensore, colonnina, API della pagina web, bot Telegram, storico, sessioni |
 | `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`), i circuiti (`circuiti.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14, 4.16) |
 | `previsione.py` | Previsione del sole dalle statistiche e dal meteo di Home Assistant (4.15). Senza dipendenze esterne |
+| `sorveglianza_fv.py` | Il fotovoltaico non produce quando dovrebbe: inverter fermo o neve (4.11). Senza dipendenze esterne |
+| `cisterna.py` | Il bilancio della cisterna: calore dentro, entrato, uscito, per quanti giorni basta (4.17). Lo usano `riscaldamento.py` e il regolatore. Senza dipendenze esterne |
 | `homeassistant/riscaldamento/riscaldamento-schema-card.js` | Card di Home Assistant con lo schema del riscaldamento solare, come nella pagina (4.17) |
 | `homeassistant/previsione_meteo.yaml` | Pacchetto per Home Assistant che manda al regolatore le nuvole previste (4.15) |
 | `statistiche.py` | Statistiche di lungo periodo: dai campioni al minuto ai numeri della pagina Statistiche (4.14). Senza dipendenze esterne |
@@ -514,6 +519,7 @@ nulla da internet: three.js r160 e Chart.js 4.4.1 sono in `web/vendor/`.
 | `GET /circuiti`, `GET /api/emporia` | La pagina dei circuiti di casa e i suoi dati, letti dal file di `emporia.py` (4.16) |
 | `GET /api/emporia/storia?canale=&periodo=&fine=` | Il grafico di un canale (`generale`, `altro`, `circuiti` o `1`...`16`) per `1h`, `6h`, `oggi`, `7g`, `30g`, `mese`, `anno` (12 mesi), `anno_solare` o `tutto`, come `/riscaldamento`; `fine=AAAA-MM-GG` per sfogliare il passato (per mese e anno solare basta un giorno dentro). Punti `[inizio, W]` (anno, anno solare e tutto `[giorno, kWh]`) e statistiche, dallo storico e dalle ore di `emporia.py` (4.16) |
 | `GET /riscaldamento`, `GET /api/riscaldamento` | La pagina della cisterna solare e i suoi dati, letti dal file di `riscaldamento.py` (4.17) |
+| `GET /api/riscaldamento/bilancio` | Il bilancio della cisterna (`riscaldamento_storia/bilancio.json`, 4.17) più `adesso`: calore utile e giorni di autonomia dalle sonde di adesso |
 | `GET /api/riscaldamento/storia?sensore=&periodo=&fine=` | Il grafico di una sonda (`t1`, `r1`, `f19`...), di tutta la `cisterna` o del `calore`, per `1h`, `6h`, `oggi`, `7g`, `30g`, `mese`, `anno` (12 mesi), `anno_solare` o `tutto`; `fine=AAAA-MM-GG` per sfogliare il passato: per ogni serie i punti `[t, valore]` e le statistiche, dallo storico di `riscaldamento.py` (4.17) |
 | `POST /api/preset` | Salva l'elenco dei preset: `{"preset": [{"nome", "prelevabile", "limite_kwh"}, ...]}` |
 | `POST /api/programma` | Salva il programma settimanale: `{"programma": [{"giorni": [0..6], "ora": "HH:MM", "kwh", "attivo"}, ...]}` (0 = lunedì) |
@@ -594,6 +600,22 @@ decine):
   entro la scadenza, obiettivo annullato perché l'auto è stata scollegata.
 - **Allarmi:** sensore muto da 5 minuti, presa a 60 °C (attenzione) o 70 °C
   (allarme), limite kWh sparito dalla colonnina.
+- **Fotovoltaico fermo** (dal 14/12/2026, `sorveglianza_fv.py`): nelle ore
+  centrali il sensore segna meno di 50 W per un'ora di fila. Le ore centrali
+  sono quelle in cui una giornata serena (la seconda ora migliore degli
+  ultimi 14 giorni in cui il tetto ha prodotto) dà almeno metà dell'ora
+  migliore e almeno 2 kWh: d'inverno più o meno dalle 9 alle 15. Un tetto da
+  20 kW col cielo coperto dà comunque qualche centinaio di watt; zero vuol
+  dire inverter fermo, in errore, o neve. Un avviso quando si ferma, uno al
+  giorno finché resta fermo, uno quando riparte. Il campione è quello del
+  pacchetto `electricity` (somma delle tre fasi di produzione); se il sensore
+  tace per più di 5 minuti il conto ricomincia (per quello c'è "sensore
+  muto"). Perché: il 22 e 23/8/2026 l'inverter è rimasto fermo tutto il
+  giorno, e il 21, 24 e 26/8 non è partito fino alle 10:25, 13:05 e 14:00
+  (tensione dei pannelli presente, niente corrente): circa 200 kWh persi
+  senza che nessuno se ne accorgesse. Rigiocato sull'archivio dell'OWL
+  (28/10-14/12/2026) sarebbe suonato una volta sola: il 12/11, zero dalle 8
+  alle 9:05 (nebbia o la stessa partenza in ritardo).
 
 ### 4.12 Configurazione
 
@@ -652,7 +674,7 @@ percorso che aveva sul Pi), montata nei container:
 | `emporia_giorno.json` | Il massimo dei kWh di oggi di ogni canale, perché non scendano mai (4.16) |
 | `emporia_storia/` | Lo storico al minuto di ogni canale, un file al giorno, per sempre (dal 28/11/2026, completo dal 6/12); in `riassunti/` le ore di ogni canale dal cloud, un file al mese, dal 14/9/2022 (4.16) |
 | `riscaldamento.json` | Le ultime misure della cisterna solare, scritte da `riscaldamento.py` ogni minuto (4.17) |
-| `riscaldamento_storia/` | Lo storico delle sonde, un file al giorno, per sempre: al minuto dal 2/12/2026, ogni 5 minuti prima (copiato dal DL2, dal 10/7/2024); i riassunti dei giorni in `riassunti/` (4.17) |
+| `riscaldamento_storia/` | Lo storico delle sonde, un file al giorno, per sempre: al minuto dal 2/12/2026, ogni 5 minuti prima (copiato dal DL2, dal 10/7/2024); i riassunti dei giorni in `riassunti/`, e il bilancio della cisterna in `bilancio.json`, rifatto ogni 10 minuti (4.17) |
 
 Gli ambienti Python non stanno nella cartella ma nell'immagine Docker
 `solare-python:3.13`: `/opt/venv` (regolatore), `/opt/venv-emporia`,
@@ -1013,14 +1035,19 @@ ricarica:
 
 - `solare/riscaldamento/online`: `online` / `offline` (Last Will, retained).
 - `solare/riscaldamento/stato`: un JSON al minuto, una chiave per sonda
-  (`t1`, `r1`, `f19`...), più `calore_oggi` e `calore_totale` in kWh.
+  (`t1`, `r1`, `f19`...), più `calore_oggi` e `calore_totale` in kWh, e dal
+  14/12/2026 il bilancio della cisterna: `cisterna_utile` (kWh),
+  `cisterna_media` (°C), `cisterna_uscito` (kWh al giorno, media di 7
+  giorni) e `cisterna_autonomia` (giorni senza sole).
 - `homeassistant/device/riscaldamento_solare/config`: MQTT Discovery del
-  dispositivo "Riscaldamento solare", 20 sensori
+  dispositivo "Riscaldamento solare", 24 sensori
   (`sensor.riscaldamento_solare_*`): temperature in °C, portata in L/h,
   pressione in bar, pompe e valvola in %, calore dai pannelli di oggi e
-  totale (`total_increasing`). Gli ingressi non usati non ci sono; una sonda
-  guasta c'è, "sconosciuta". Senza dati per 5 minuti diventano "non
-  disponibili".
+  totale (`total_increasing`), e i quattro del bilancio ("Calore utile nella
+  cisterna", "Cisterna, temperatura media", "Calore uscito dalla cisterna
+  (media 7 giorni)", "Autonomia della cisterna senza sole"). Gli ingressi
+  non usati non ci sono; una sonda guasta c'è, "sconosciuta". Senza dati per
+  5 minuti diventano "non disponibili".
 
 **In Home Assistant c'è la scheda "Riscaldamento"** nella Panoramica (dal
 2/12/2026), come quella della Serra:
@@ -1041,6 +1068,49 @@ Per aggiornare la card: copiare il file in `/config/www/riscaldamento/` e
 alzare il `?v=` della risorsa (Impostazioni → Dashboard → Risorse), se no il
 browser tiene la versione vecchia.
 
+**Il bilancio della cisterna** (dal 14/12/2026, `cisterna.py`). La cisterna
+è l'unica fonte di calore della casa, da circa **60 m³** (detto dal
+proprietario): un grado in più o in meno di tutta l'acqua sono ~70 kWh.
+`riscaldamento.py`, dopo i riassunti (ogni 10 minuti), lo rifà da tutti i
+mesi in `riscaldamento_storia/bilancio.json` (~0,1 s); il regolatore lo
+serve su `/api/riscaldamento/bilancio` e su Telegram, e lo stesso servizio lo
+manda in Home Assistant.
+
+- **Calore nella cisterna:** dalle sette sonde, dall'alto in basso, come se
+  ognuna valesse un settimo dell'acqua; T8 (in cortocircuito da sempre) è la
+  media delle vicine. **Utile** è solo quello sopra i 25 °C, strato per
+  strato (`SOGLIA_UTILE`): è un'ipotesi, perché la mandata alla casa va a
+  22-25 °C. Tutta a 90 °C sarebbero ~4.500 kWh utili.
+- **Entrato:** il contacalorie della centralina. **Uscito:** entrato meno
+  quanto è cresciuto il calore nella cisterna, cioè la casa **più** le
+  dispersioni della cisterna. Non si separano: sul circuito della casa non
+  c'è un contacalorie, e T3−T17 d'estate è negativo con la pompa R3 sempre
+  accesa. Da giugno a settembre, quando la casa non scalda, escono comunque
+  41-62 kWh al giorno, di più quando la cisterna è più calda (settembre 2025
+  a ~79 °C: 41 al giorno; settembre 2026 a ~88 °C: 62). Da novembre a
+  gennaio 52-72.
+- Su un giorno solo l'uscito non è affidabile (l'acqua si stratifica e otto
+  ore di notte non bastano: provato), su una settimana e un mese sì. Per
+  questo ci sono solo la media degli ultimi 7 giorni interi e i mesi; le
+  temperature di fine giorno sono le medie dell'ultima ora nei riassunti.
+- **Autonomia:** calore utile di adesso diviso l'uscito medio degli ultimi 7
+  giorni (senza sole), e diviso uscito meno entrato (col sole di questi
+  giorni). Le dispersioni calano quando la cisterna si raffredda: è una stima
+  prudente.
+- **Volume:** dallo storico (calore entrato nelle giornate di sole contro
+  quanto si è alzata la temperatura, 583 giorni) vengono 50-60 m³, troppo
+  sparsi per correggere il numero detto. Si cambia in un punto solo,
+  `VOLUME_M3`.
+- **Gli inverni passati:** il punto più basso è stato 615 kWh utili il
+  14/2/2025 (33 °C in media) e 520 il 12/2/2026 (31,5 °C).
+
+Nella pagina, dopo lo schema, la scheda "Il calore nella cisterna": calore
+utile adesso, giorni di autonomia, uscito ed entrato degli ultimi 7 giorni,
+lo stesso giorno di un anno prima; il grafico del calore utile a fine di ogni
+giorno con una linea per stagione (da settembre ad agosto, fino a quattro
+stagioni); sotto, mese per mese. Su Telegram, `/riscaldamento` aggiunge le
+stesse righe.
+
 **Credenziali:** `RESOL_URL`, `RESOL_UTENTE` e `RESOL_PASSWORD` nel `.env`
 (4.12).
 
@@ -1050,6 +1120,7 @@ docker logs --tail 20 solare-riscaldamento                        # cosa fa
 cd /home/tressilloide/solar/regolatore-potenza-carica
 cat riscaldamento.json                                            # le ultime misure
 tail -n 2 riscaldamento_storia/$(TZ=Europe/Rome date +%F).jsonl   # gli ultimi minuti dello storico
+python3 -c "import json; b=json.load(open('riscaldamento_storia/bilancio.json')); print(b['ultimi_7'])"   # il bilancio
 ```
 
 ---
