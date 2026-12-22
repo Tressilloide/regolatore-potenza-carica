@@ -10,8 +10,15 @@ Due modi, a seconda di cosa c'e':
            via MQTT: vedi homeassistant/previsione_meteo.yaml). La produzione
            di un'ora e' quella di una giornata serena, ricavata dalle
            statistiche di casa (la seconda ora migliore degli ultimi 14
-           giorni), per un fattore che scende con le nuvole:
-               1 - perdita * nuvole^3,4     (la forma di Kasten e Czeplak, 1980)
+           giorni), per RESA_SERENO e per un fattore che scende con le nuvole:
+               1 - perdita * nuvole^2
+           La forma e' quella di Kasten e Czeplak (1980), che pero' ha
+           esponente 3,4: vale per le nuvole viste, non per quelle previste,
+           e col cielo a meta' prometteva troppo. Fino al 22/12/2026 si usava
+           quella: in 41 giorni la previsione delle 20 e' stata in media di
+           6,8 kWh sopra il vero. Con 2 e RESA_SERENO, sugli stessi giorni,
+           l'errore medio scende da 9,5 a 6,7 kWh (ma i due valori sono scelti
+           su quei giorni: da ricontrollare con la primavera).
            La loro perdita a cielo coperto e' 0,75, ma vale per
            l'irraggiamento: questo tetto, nei giorni coperti di novembre
            2026, ha reso il 9-15% del sereno e non il 25%. Si parte quindi da
@@ -38,7 +45,10 @@ GIORNI_TIPICO = 5           # finestra per la media "come ieri"
 GIORNO_COMPLETO_MIN = 1200  # minuti misurati perche' un giorno faccia storia
 METEO_VALIDO_S = 9 * 3600   # un meteo piu' vecchio di cosi' non si usa
 PERDITA_COPERTO = 0.85      # quanta produzione toglie un cielo tutto coperto, prima di impararla
-ESPONENTE_NUVOLE = 3.4
+ESPONENTE_NUVOLE = 2.0
+# La giornata serena mette insieme le ore migliori di giorni diversi: una
+# giornata limpida vera ne fa circa il 90%
+RESA_SERENO = 0.9
 
 
 def fattore_nuvole(percento, perdita=PERDITA_COPERTO):
@@ -114,7 +124,7 @@ class Previsione:
             try:
                 c = float(nuvole) / 100.0
                 if c >= 0.7 and sereno > 5:
-                    stime.append((1.0 - min(1.0, prodotti / sereno)) / c ** ESPONENTE_NUVOLE)
+                    stime.append((1.0 - min(1.0, prodotti / (sereno * RESA_SERENO))) / c ** ESPONENTE_NUVOLE)
             except (TypeError, ValueError, ZeroDivisionError):
                 continue
         self.giorni_imparati = len(stime)
@@ -158,7 +168,7 @@ class Previsione:
         """Wh attesi nell'ora che comincia a `ts_ora`, senza la correzione di oggi."""
         h = time.localtime(ts_ora + 1800).tm_hour
         if self.meteo_valido() and ts_ora in self.meteo:
-            return self.sereno[h] * fattore_nuvole(self.meteo[ts_ora], self.perdita)
+            return self.sereno[h] * RESA_SERENO * fattore_nuvole(self.meteo[ts_ora], self.perdita)
         return self.tipico[h]
 
     def correzione_di_oggi(self):

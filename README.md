@@ -689,7 +689,7 @@ pagina la mostra nella scheda Oggi ("Sole previsto").
 
 | Fonte | Come si calcola |
 |---|---|
-| **meteo** | La produzione di una giornata serena (la seconda ora migliore degli ultimi 14 giorni, dalle statistiche) per un fattore che scende con le nuvole: `1 - perdita × nuvole^3,4`. La perdita a cielo coperto parte da 0,85 (nei giorni coperti di novembre 2026 il tetto ha reso il 9-15% del sereno) e poi si impara: dai giorni già passati con almeno il 70% di nuvole previste si ricava quanta produzione hanno tolto davvero (mediana, fra 0,6 e 0,95, da due giorni in su) |
+| **meteo** | La produzione di una giornata serena (la seconda ora migliore degli ultimi 14 giorni, dalle statistiche) per 0,9 (una giornata limpida vera fa circa il 90% delle ore migliori messe insieme) e per un fattore che scende con le nuvole: `1 - perdita × nuvole^2`. Fino al 22/12/2026 era `nuvole^3,4` senza lo 0,9, e in 41 giorni la previsione è stata in media di 6,8 kWh sopra il vero; sugli stessi giorni la formula nuova sbaglia in media di 6,7 kWh invece di 9,5. I due valori sono scelti proprio su quei giorni, di autunno e inverno: in primavera vanno ricontrollati. La perdita a cielo coperto parte da 0,85 (nei giorni coperti di novembre 2026 il tetto ha reso il 9-15% del sereno) e poi si impara: dai giorni già passati con almeno il 70% di nuvole previste si ricava quanta produzione hanno tolto davvero (mediana, fra 0,6 e 0,95, da due giorni in su) |
 | **storico** | Senza meteo, o con meteo più vecchio di 9 ore: la media degli ultimi 5 giorni a quell'ora. Sui 47 giorni provati sbaglia in media del 31% sul totale del giorno ("uguale a ieri" sbaglia del 38%) |
 
 In tutti e due i casi le ore che restano di oggi si correggono con quello
