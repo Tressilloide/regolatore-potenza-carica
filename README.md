@@ -166,6 +166,7 @@ File principali:
 | `solar_webinterface.py` | Il servizio: lettura del sensore, colonnina, API della pagina web, bot Telegram, storico, sessioni |
 | `web/` | Le pagine web: il pannello (`index.html`, `app.css`, `app.js`, la scena 3D `scena3d.js`), le statistiche (`statistiche.html`, `.css`, `.js`), i circuiti (`circuiti.html`, `.css`, `.js`) e le librerie in `web/vendor/` (4.10, 4.14, 4.16) |
 | `previsione.py` | Previsione del sole dalle statistiche e dal meteo di Home Assistant (4.15). Senza dipendenze esterne |
+| `sorveglianza_pressione.py` | La pressione del riscaldamento sotto la soglia (4.11). Senza dipendenze esterne |
 | `sorveglianza_fv.py` | Il fotovoltaico non produce quando dovrebbe: inverter fermo o neve (4.11). Senza dipendenze esterne |
 | `cisterna.py` | Il bilancio della cisterna: calore dentro, entrato, uscito, per quanti giorni basta (4.17). Lo usano `riscaldamento.py` e il regolatore. Senza dipendenze esterne |
 | `homeassistant/riscaldamento/riscaldamento-schema-card.js` | Card di Home Assistant con lo schema del riscaldamento solare, come nella pagina (4.17) |
@@ -544,6 +545,7 @@ modifica, quindi il browser prende subito quelli nuovi).
 | `/info` | Stato del sistema, della colonnina e del limite |
 | `/energia`, `/storico [giorni]`, `/sessioni` | Energia di oggi, ultimi giorni, ultime sessioni |
 | `/riscaldamento` (anche `/cisterna`) | La cisterna solare (4.17): temperatura media, pannelli e pompa solare, calore dal sole di oggi, mandata e ritorno della casa, e la tabella delle sonde della cisterna dall'alto in basso |
+| `/pressione [bar]` | La pressione del riscaldamento (P17) adesso, e la soglia dell'avviso: con un numero la cambia, 0 lo spegne |
 | `/emporia [oggi\|quadro]` (anche `/circuiti`) | I 16 circuiti di casa dai sensori Emporia (4.16): generale, somma dei circuiti, non misurati e la tabella con potenza adesso e kWh di oggi. Ordinati per potenza adesso, per kWh di oggi o nell'ordine del quadro |
 | `/grafici [15m\|1h\|6h\|24h\|7g]` | Grafico dell'andamento |
 | `/fase` | Rilegge subito monofase/trifase |
@@ -616,6 +618,19 @@ decine):
   senza che nessuno se ne accorgesse. Rigiocato sull'archivio dell'OWL
   (28/10-14/12/2026) sarebbe suonato una volta sola: il 12/11, zero dalle 8
   alle 9:05 (nebbia o la stessa partenza in ritardo).
+
+- **Pressione del riscaldamento bassa** (dal 23/12/2026,
+  `sorveglianza_pressione.py`): la sonda P17 sta sotto 0,9 bar per 10 minuti
+  di fila. Poi un altro avviso 🚨 ogni volta che scende di altri 0,2 bar, un
+  promemoria al giorno finché resta bassa, e uno quando rientra (0,01 bar
+  sopra la soglia per mezz'ora). Se la pressione non si legge da 3 ore lo
+  dice. Lo stato è in `pressione_avvisi.json`: un riavvio non ripete
+  l'avviso. La soglia è `SOGLIA_PRESSIONE`, si cambia con `/pressione 0,85`
+  (0 = spento). È vicina al valore normale (0,91-0,97 bar), quindi qualche
+  avviso è per 0,88-0,89 bar: rigiocato sullo storico, da ottobre al
+  23/12/2026 gli episodi sono una decina. La perdita vera si riconosce dal 🚨.
+  Gli avvisi passano tutti da `avvisa_riscaldamento()` in
+  `solar_webinterface.py`: un altro canale oltre a Telegram si aggiunge lì.
 
 ### 4.12 Configurazione
 

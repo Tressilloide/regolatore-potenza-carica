@@ -42,6 +42,7 @@ from pianificatore import (Pianificatore, MODALITA, NOMI_MODALITA, prossima_scad
                            descrivi_preset)
 from previsione import Previsione
 from sorveglianza_fv import SorveglianzaFV, testo_evento as testo_evento_fv
+from sorveglianza_pressione import SorveglianzaPressione, in_bar, testo_evento as testo_evento_pressione
 import cisterna as bilancio_cisterna
 from ponte_mqtt import PonteMQTT
 import statistiche
@@ -76,6 +77,9 @@ CONFIG = {
     'CALMA_SOGLIA_W': 500,
     'CALMA_INTERVALLO_S': 30,
     'RAPPORTO_SETTIMANALE': True,   # la domenica all'ora del riepilogo, su Telegram
+    # Avviso se la pressione del riscaldamento (P17) scende sotto tanti bar
+    # (sorveglianza_pressione.py, /pressione da Telegram, persistito). 0 = spento
+    'SOGLIA_PRESSIONE': 0.9,
     # --- Contatore di casa (protezione_contatore.py) ---
     # Oltre LIMITE_CONTATORE di prelievo (sole escluso, auto compresa) il
     # contatore stacca: 6 kW di contratto + 10%. I regolatori non puntano mai
@@ -171,6 +175,7 @@ FILE_EMPORIA = os.path.join(DIR_BASE, 'emporia.json')
 DIR_EMPORIA_STORIA = os.path.join(DIR_BASE, 'emporia_storia')   # storico al minuto, lo scrive emporia.py
 # Scritti da riscaldamento.py (la cisterna solare in garage), anche lui a parte
 FILE_RISCALDAMENTO = os.path.join(DIR_BASE, 'riscaldamento.json')
+FILE_PRESSIONE = os.path.join(DIR_BASE, 'pressione_avvisi.json')   # vedi sorveglianza_pressione.py
 DIR_RISCALDAMENTO_STORIA = os.path.join(DIR_BASE, 'riscaldamento_storia')
 FILE_BILANCIO_CISTERNA = os.path.join(DIR_RISCALDAMENTO_STORIA, 'bilancio.json')   # vedi cisterna.py
 
@@ -279,6 +284,7 @@ CHIAVI_PERSISTENTI = {
     'CALMA_SOGLIA_W':      (100, 3000, int),
     'CALMA_INTERVALLO_S':  (5, 600, int),
     'RAPPORTO_SETTIMANALE': (None, None, bool),
+    'SOGLIA_PRESSIONE':    (0, 3, float),
     'PREZZO_ACQUISTO':     (0, 5, float),
     'PREZZO_VENDITA':      (0, 5, float),
     # tupla di stringhe = scelta fra valori ammessi
@@ -609,6 +615,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/sessioni - Ultime sessioni di ricarica\n"
         "/emporia [oggi|quadro] - Consumi dei 16 circuiti di casa (Emporia)\n"
         "/riscaldamento - La cisterna solare in garage (RESOL)\n"
+        "/pressione [bar] - Pressione del riscaldamento e soglia dell'avviso\n"
         "/grafici [15m|1h|6h|24h|7g] - Grafico dell'andamento\n"
         "/fase - Rileva subito monofase/trifase\n\n"
         "*Controllo*\n"
@@ -926,6 +933,55 @@ def controlla_fotovoltaico(adesso=None):
         log_msg(f"[FOTOVOLTAICO] {messaggio}")
         notifica(messaggio)
 
+# --- La pressione del riscaldamento e' bassa (sorveglianza_pressione.py) --------
+sorveglianza_pressione_instance = SorveglianzaPressione()
+_pressione = {'caricata': False}
+
+def avvisa_riscaldamento(messaggio):
+    """Gli avvisi importanti del riscaldamento. Adesso solo Telegram: un altro
+    canale (WhatsApp, mail) si aggiunge qui."""
+    log_msg(f"[RISCALDAMENTO] {messaggio}")
+    notifica(messaggio)
+
+def lettura_pressione():
+    """(quando, bar) dell'ultima misura di P17 scritta da riscaldamento.py;
+    bar None se la sonda non si legge."""
+    dati = leggi_json(FILE_RISCALDAMENTO, {})
+    dati = dati if isinstance(dati, dict) else {}
+    sonda = next((x for x in dati.get('sensori') or [] if isinstance(x, dict) and x.get('chiave') == 'p17'), {})
+    ts, bar = dati.get('misura') or dati.get('aggiornato'), sonda.get('valore')
+    if sonda.get('stato') != 'ok' or not isinstance(bar, (int, float)) or not isinstance(ts, (int, float)):
+        return ts if isinstance(ts, (int, float)) else None, None
+    return ts, bar
+
+def controlla_pressione(adesso=None):
+    """Dal thread periodico. Lo stato si salva quando cambia, cosi' un
+    riavvio non ripete un avviso gia' mandato."""
+    adesso = adesso or time.time()
+    s = sorveglianza_pressione_instance
+    if not _pressione['caricata']:
+        _pressione['caricata'] = True
+        s.importa(leggi_json(FILE_PRESSIONE, {}))
+    ts, bar = lettura_pressione()
+    prima = s.esporta()
+    eventi = s.controlla(adesso, ts, bar, CONFIG['SOGLIA_PRESSIONE'])
+    if s.esporta() != prima:
+        scrivi_json(FILE_PRESSIONE, s.esporta())
+    for evento in eventi:
+        avvisa_riscaldamento(testo_evento_pressione(*evento))
+
+def testo_pressione():
+    """Per /pressione: com'e' adesso e la soglia dell'avviso."""
+    ts, bar = lettura_pressione()
+    soglia = CONFIG['SOGLIA_PRESSIONE']
+    if bar is None:
+        adesso = "non si legge"
+    else:
+        adesso = f"{in_bar(bar)} bar alle {time.strftime('%H:%M', time.localtime(ts))}" + (" ⚠️" if bar < soglia else "")
+    return (f"💧 *Pressione del riscaldamento* (P17): {adesso}\n"
+            f"Avviso: {'sotto ' + in_bar(soglia) + ' bar' if soglia else 'spento'}\n"
+            "Per cambiarlo: `/pressione 0,85` (0 = spento)")
+
 def sole_atteso(da, a):
     """Per il pianificatore: kWh di sole attesi per l'auto fra due istanti."""
     aggiorna_previsione()
@@ -1145,6 +1201,15 @@ async def cmd_set_protezione(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"✅ *Potenza Protezione* impostata a {CONFIG['POTENZA_PROTEZIONE']} W", parse_mode='Markdown')
     else:
         await update.message.reply_text(f"⚠️ {errore}\nEsempio: `/protezione 300`", parse_mode='Markdown')
+
+async def cmd_pressione(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not check_auth(update): return
+    if context.args:
+        ok, errore = applica_impostazione('SOGLIA_PRESSIONE', context.args[0].replace(',', '.'), 'TELEGRAM')
+        if not ok:
+            await update.message.reply_text(f"⚠️ {errore}\nEsempio: /pressione 0,9")
+            return
+    await update.message.reply_text(testo_pressione(), parse_mode='Markdown')
 
 async def cmd_limite(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Imposta l'energia da caricare in kWh (slider 'Limite' della centralina)."""
@@ -1689,6 +1754,7 @@ def _registra_comandi(app):
         (["sessioni"], cmd_sessioni),
         (["emporia", "circuiti"], cmd_emporia),
         (["riscaldamento", "cisterna"], cmd_riscaldamento),
+        (["pressione"], cmd_pressione),
         (["grafici"], cmd_grafici),
         (["reset", "restart"], cmd_reset),
     ]
@@ -4757,6 +4823,12 @@ def thread_periodico(wallbox):
             controlla_fotovoltaico(adesso)
         except Exception as e:
             log_msg(f"[ERRORE] sorveglianza del fotovoltaico: {e}")
+
+        # --- La pressione del riscaldamento e' bassa? ---
+        try:
+            controlla_pressione(adesso)
+        except Exception as e:
+            log_msg(f"[ERRORE] sorveglianza della pressione: {e}")
 
         # --- Ricarica finita da mezz'ora: una notifica sola ---
         try:

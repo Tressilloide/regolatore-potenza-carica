@@ -27,6 +27,7 @@ import statistiche
 import emporia
 import riscaldamento
 import cisterna
+from sorveglianza_pressione import SorveglianzaPressione, testo_evento as testo_evento_pressione
 from sorveglianza_fv import SorveglianzaFV, testo_evento
 
 
@@ -1370,6 +1371,79 @@ def giorno_sereno(g, picco_wh=8000, quota=1.0):
     return {'g': g, 'n': 1440, 'ore': ore}
 
 
+class TestSorveglianzaPressione(unittest.TestCase):
+    """La pressione del riscaldamento (P17) sotto la soglia."""
+    T0 = 1_797_930_000
+
+    def giri(self, s, valori, da=None, soglia=0.9):
+        """Una lettura al minuto; ritorna [(minuto, tipo)]."""
+        da = self.T0 if da is None else da
+        eventi = []
+        for m, bar in enumerate(valori):
+            t = da + m * 60
+            eventi += [(m, e) for e in s.controlla(t + 5, t, bar, soglia)]
+        return eventi
+
+    def tipi(self, eventi):
+        return [(m, e[0]) for m, e in eventi]
+
+    def test_bassa_scende_e_rientra(self):
+        s = SorveglianzaPressione()
+        # a posto, un'oscillazione corta, poi sotto per davvero
+        e = self.giri(s, [0.91] * 5 + [0.89] * 9 + [0.9] + [0.89] * 60)
+        self.assertEqual(self.tipi(e), [(25, 'bassa')])
+        self.assertIn('0,89 bar', testo_evento_pressione(*e[0][1]))
+        self.assertIn('sotto 0,90 bar', testo_evento_pressione(*e[0][1]))
+        # scende di altri 0,2: dopo dieci minuti lo ridice, una volta per gradino
+        e = self.giri(s, [0.75] * 30 + [0.69] * 60 + [0.48] * 60, da=self.T0 + 75 * 60)
+        self.assertEqual(self.tipi(e), [(40, 'scende'), (100, 'scende')])
+        self.assertIn('era 0,69', testo_evento_pressione(*e[1][1]))
+        # 0,90 non basta per dirla rientrata, e nemmeno 0,95 per poco
+        e = self.giri(s, [0.9] * 120 + [0.95] * 20 + [0.9] + [0.95] * 40, da=self.T0 + 225 * 60)
+        self.assertEqual(self.tipi(e), [(171, 'rientrata')])
+        self.assertIn('minimo 0,48 bar', testo_evento_pressione(*e[0][1]))
+        self.assertIsNone(s.bassa_dal)
+
+    def test_promemoria_al_giorno_e_riavvio(self):
+        s = SorveglianzaPressione()
+        self.assertEqual(self.tipi(self.giri(s, [0.8] * 20)), [(10, 'bassa')])
+        # riavvio: lo stato salvato non fa ripetere l'avviso
+        dopo = SorveglianzaPressione()
+        dopo.importa(json.loads(json.dumps(s.esporta())))
+        e = self.giri(dopo, [0.8] * 3000, da=self.T0 + 20 * 60)
+        self.assertEqual(self.tipi(e), [(1430, 'ancora'), (2870, 'ancora')])
+        self.assertIn('ancora bassa', testo_evento_pressione(*e[0][1]))
+        # un file rovinato vale come niente
+        for rotto in (None, [], {'bassa_dal': 'x'}, {'bassa_dal': 5}):
+            s = SorveglianzaPressione()
+            s.importa(rotto)
+            self.assertIsNone(s.bassa_dal)
+
+    def test_non_si_legge(self):
+        s = SorveglianzaPressione()
+        self.assertEqual(self.giri(s, [0.93] * 5), [])
+        # il file resta fermo all'ultima misura
+        ultima = self.T0 + 4 * 60
+        eventi = [(m, e) for m in range(5, 400) for e in s.controlla(self.T0 + m * 60, ultima, 0.93, 0.9)]
+        self.assertEqual(self.tipi(eventi), [(184, 'muta')])
+        self.assertIn('Non riesco a leggere', testo_evento_pressione(*eventi[0][1]))
+        # un riavvio col file ancora vecchio non dice ne' "muta" ne' "torna"
+        dopo = SorveglianzaPressione()
+        dopo.importa(s.esporta())
+        self.assertEqual(dopo.controlla(self.T0 + 401 * 60, ultima, 0.93, 0.9), [])
+        e = self.giri(dopo, [0.93] * 3, da=self.T0 + 402 * 60)
+        self.assertEqual(self.tipi(e), [(0, 'torna')])
+        # sonda guasta: anche con il file aggiornato
+        s = SorveglianzaPressione()
+        self.assertEqual(self.tipi(self.giri(s, [None] * 400)), [(180, 'muta')])
+
+    def test_soglia_zero_spegne(self):
+        s = SorveglianzaPressione()
+        self.assertEqual(len(self.giri(s, [0.5] * 20)), 1)
+        self.assertEqual(self.giri(s, [0.1] * 60, soglia=0), [])
+        self.assertIsNone(s.bassa_dal)
+
+
 class TestSorveglianzaFV(unittest.TestCase):
     """Il fotovoltaico non produce col sole: inverter fermo (22-23/8/2026)."""
 
@@ -2395,6 +2469,41 @@ class TestServizio(unittest.TestCase):
             pagina = client.get('/circuiti').get_data(as_text=True)
             for pezzo in ('data-p="tutto"', 'data-p="mese"', 'data-p="anno_solare"', 'id="g_sfoglia"', 'id="g_prima"', 'id="g_oggi"'):
                 self.assertIn(pezzo, pagina)
+
+    def test_avviso_pressione_del_riscaldamento(self):
+        inviate, d = [], self.cartella.name
+        t = time.time()
+        def scrivi(ts, bar, stato='ok'):
+            with open(os.path.join(d, 'riscaldamento.json'), 'w') as f:
+                json.dump({'misura': ts, 'aggiornato': ts + 4,
+                           'sensori': [{'chiave': 't17', 'valore': 22.4, 'stato': 'ok'},
+                                       {'chiave': 'p17', 'valore': bar, 'stato': stato}]}, f)
+        with mock.patch.multiple(sw, FILE_RISCALDAMENTO=os.path.join(d, 'riscaldamento.json'),
+                                 FILE_PRESSIONE=os.path.join(d, 'pressione.json'),
+                                 sorveglianza_pressione_instance=SorveglianzaPressione(),
+                                 _pressione={'caricata': False}, notifica=lambda m, *a, **k: inviate.append(m)):
+            sw.controlla_pressione(t)               # il file non c'e' ancora
+            for m in range(15):
+                scrivi(t + m * 60, 0.63)
+                sw.controlla_pressione(t + m * 60 + 4)
+                sw.controlla_pressione(t + m * 60 + 30)     # la stessa misura due volte
+            self.assertEqual(len(inviate), 1)
+            self.assertIn('bassa: 0,63 bar', inviate[0])
+            self.assertIn('0,63 bar', sw.testo_pressione())
+            self.assertIn('⚠️', sw.testo_pressione())
+            # riavvio: lo stato e' nel file
+            with mock.patch.multiple(sw, sorveglianza_pressione_instance=SorveglianzaPressione(),
+                                     _pressione={'caricata': False}):
+                for m in range(15, 40):
+                    scrivi(t + m * 60, 0.63)
+                    sw.controlla_pressione(t + m * 60 + 4)
+            self.assertEqual(len(inviate), 1)
+            scrivi(t, None, 'assente')
+            self.assertEqual(sw.lettura_pressione(), (t, None))
+            self.assertIn('non si legge', sw.testo_pressione())
+        self.assertEqual(sw.applica_impostazione('SOGLIA_PRESSIONE', '0.85', 'TEST'), (True, None))
+        self.assertEqual(sw.CONFIG['SOGLIA_PRESSIONE'], 0.85)
+        self.assertFalse(sw.applica_impostazione('SOGLIA_PRESSIONE', '9', 'TEST')[0])
 
     def test_grafico_del_riscaldamento(self):
         cartella = os.path.join(self.cartella.name, 'riscaldamento_storia')
