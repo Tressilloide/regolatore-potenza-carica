@@ -229,6 +229,9 @@ ponte_mqtt_instance = None
 load_dotenv()
 API_KEY = os.getenv('API_KEY')
 CHAT_ID = os.getenv('CHAT_ID')
+# WhatsApp per gli avvisi del riscaldamento, con CallMeBot (vedi manda_whatsapp)
+WHATSAPP_NUMERO = (os.getenv('WHATSAPP_NUMERO') or '').strip()
+WHATSAPP_APIKEY = (os.getenv('WHATSAPP_APIKEY') or '').strip()
 # L'indirizzo del computer su cui gira il regolatore: e' li' che ci si iscrive al
 # multicast del sensore OWL. Sul server OWL_INTERFACCIA=192.168.1.36 nel .env;
 # senza, resta quello del Raspberry (per tornare indietro senza toccare nulla).
@@ -937,11 +940,43 @@ def controlla_fotovoltaico(adesso=None):
 sorveglianza_pressione_instance = SorveglianzaPressione()
 _pressione = {'caricata': False}
 
+WHATSAPP_URL = 'https://api.callmebot.com/whatsapp.php'
+WHATSAPP_ATTESE_S = (0, 60, 300)        # un tentativo dopo ognuna
+
+def whatsapp_attivo():
+    return bool(WHATSAPP_NUMERO and WHATSAPP_APIKEY)
+
+def _invia_whatsapp(messaggio):
+    """Il grassetto *cosi'* vale uguale su Telegram e su WhatsApp. Nel log mai
+    l'indirizzo ne' la risposta: contengono il numero e la chiave."""
+    esito = ''
+    for attesa in WHATSAPP_ATTESE_S:
+        time.sleep(attesa)
+        try:
+            r = requests.get(WHATSAPP_URL, timeout=30, params={
+                'phone': WHATSAPP_NUMERO, 'text': messaggio, 'apikey': WHATSAPP_APIKEY})
+            testo = r.text.lower()
+            if r.status_code == 200 and 'invalid' not in testo and 'error' not in testo:
+                log_msg("[WHATSAPP] Avviso consegnato a CallMeBot.")
+                return True
+            esito = f"risposta {r.status_code}"
+        except requests.RequestException as e:
+            esito = type(e).__name__
+    log_msg(f"[WHATSAPP] Avviso NON inviato dopo {len(WHATSAPP_ATTESE_S)} tentativi ({esito}).")
+    notifica("⚠️ L'avviso qui sopra non è partito su WhatsApp (CallMeBot non l'ha accettato).")
+    return False
+
+def manda_whatsapp(messaggio):
+    """In un thread suo: CallMeBot puo' metterci mezzo minuto."""
+    if whatsapp_attivo():
+        threading.Thread(target=_invia_whatsapp, args=(messaggio,), daemon=True).start()
+
 def avvisa_riscaldamento(messaggio):
-    """Gli avvisi importanti del riscaldamento. Adesso solo Telegram: un altro
-    canale (WhatsApp, mail) si aggiunge qui."""
+    """Gli avvisi importanti del riscaldamento: sempre Telegram, e WhatsApp se
+    nel .env ci sono numero e chiave. Un altro canale si aggiunge qui."""
     log_msg(f"[RISCALDAMENTO] {messaggio}")
     notifica(messaggio)
+    manda_whatsapp(messaggio)
 
 def lettura_pressione():
     """(quando, bar) dell'ultima misura di P17 scritta da riscaldamento.py;
@@ -980,7 +1015,8 @@ def testo_pressione():
         adesso = f"{in_bar(bar)} bar alle {time.strftime('%H:%M', time.localtime(ts))}" + (" ⚠️" if bar < soglia else "")
     return (f"💧 *Pressione del riscaldamento* (P17): {adesso}\n"
             f"Avviso: {'sotto ' + in_bar(soglia) + ' bar' if soglia else 'spento'}\n"
-            "Per cambiarlo: `/pressione 0,85` (0 = spento)")
+            f"Arriva su: Telegram{' e WhatsApp' if whatsapp_attivo() else ''}\n"
+            "Per cambiarlo: `/pressione 0,85` (0 = spento). Per provarlo: `/pressione prova`")
 
 def sole_atteso(da, a):
     """Per il pianificatore: kWh di sole attesi per l'auto fra due istanti."""
@@ -1204,6 +1240,9 @@ async def cmd_set_protezione(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def cmd_pressione(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_auth(update): return
+    if context.args and context.args[0].lower() == 'prova':
+        avvisa_riscaldamento("🔧 *Prova* dell'avviso di pressione del riscaldamento: se la leggi, funziona.")
+        return
     if context.args:
         ok, errore = applica_impostazione('SOGLIA_PRESSIONE', context.args[0].replace(',', '.'), 'TELEGRAM')
         if not ok:

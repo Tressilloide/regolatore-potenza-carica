@@ -2470,6 +2470,31 @@ class TestServizio(unittest.TestCase):
             for pezzo in ('data-p="tutto"', 'data-p="mese"', 'data-p="anno_solare"', 'id="g_sfoglia"', 'id="g_prima"', 'id="g_oggi"'):
                 self.assertIn(pezzo, pagina)
 
+    def test_avviso_su_whatsapp(self):
+        inviate, log = [], []
+        with mock.patch.multiple(sw, notifica=lambda m, *a, **k: inviate.append(m), log_msg=log.append,
+                                 WHATSAPP_NUMERO='', WHATSAPP_APIKEY='', WHATSAPP_ATTESE_S=(0, 0, 0)), \
+                mock.patch.object(sw.requests, 'get') as get:
+            sw.avvisa_riscaldamento('uno')          # senza chiave: solo Telegram
+            self.assertEqual((inviate, get.call_count), (['uno'], 0))
+            self.assertNotIn('WhatsApp', sw.testo_pressione())
+            with mock.patch.multiple(sw, WHATSAPP_NUMERO='+390000000', WHATSAPP_APIKEY='segreta'):
+                self.assertIn('Telegram e WhatsApp', sw.testo_pressione())
+                get.return_value = mock.Mock(status_code=200, text='<p>Message queued.</p>')
+                self.assertTrue(sw._invia_whatsapp('*due* àè 0,61 bar'))
+                self.assertEqual(get.call_args.kwargs['params'],
+                                 {'phone': '+390000000', 'text': '*due* àè 0,61 bar', 'apikey': 'segreta'})
+                # rete giu' e poi chiave rifiutata: si dice su Telegram, senza numero ne' chiave nel log
+                get.reset_mock()
+                get.side_effect = [sw.requests.ConnectionError('…?phone=+390000000&apikey=segreta'),
+                                   mock.Mock(status_code=203, text='APIKey is invalid'),
+                                   mock.Mock(status_code=200, text='ERROR: segreta')]
+                self.assertFalse(sw._invia_whatsapp('tre'))
+                self.assertEqual(get.call_count, 3)
+                self.assertIn('non è partito su WhatsApp', inviate[-1])
+        self.assertNotIn('segreta', ' '.join(log))
+        self.assertNotIn('390000000', ' '.join(log))
+
     def test_avviso_pressione_del_riscaldamento(self):
         inviate, d = [], self.cartella.name
         t = time.time()

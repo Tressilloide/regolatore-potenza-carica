@@ -630,7 +630,15 @@ decine):
   avviso è per 0,88-0,89 bar: rigiocato sullo storico, da ottobre al
   23/12/2026 gli episodi sono una decina. La perdita vera si riconosce dal 🚨.
   Gli avvisi passano tutti da `avvisa_riscaldamento()` in
-  `solar_webinterface.py`: un altro canale oltre a Telegram si aggiunge lì.
+  `solar_webinterface.py`, e `/pressione prova` ne manda uno finto.
+- **Lo stesso avviso su WhatsApp**, a un numero solo, con
+  [CallMeBot](https://www.callmebot.com/blog/free-api-whatsapp-messages/)
+  (gratis, uso personale, servizio di terzi: vede il numero e il testo). Il
+  telefono che deve ricevere manda al bot "I allow callmebot to send me
+  messages" e riceve una chiave; nel `.env` vanno `WHATSAPP_NUMERO=+39…` e
+  `WHATSAPP_APIKEY=…`, poi si riavvia il regolatore. Senza, resta solo
+  Telegram. Se CallMeBot non accetta l'avviso dopo tre tentativi lo si dice su
+  Telegram. Al 23/12/2026 il bot era pieno, senza posti per nuovi numeri.
 
 ### 4.12 Configurazione
 
@@ -665,7 +673,8 @@ Il file `.env` (non versionato, permessi 600) contiene:
   server `MQTT_HOST=127.0.0.1`);
 - `OWL_INTERFACCIA`: l'indirizzo del computer su cui ascoltare il multicast del
   sensore (sul server 192.168.1.36; senza, vale quello del Pi);
-- le credenziali di Emporia (4.16) e del DL2 (4.17).
+- le credenziali di Emporia (4.16) e del DL2 (4.17);
+- facoltativi, `WHATSAPP_NUMERO` e `WHATSAPP_APIKEY` (4.11).
 
 ### 4.13 File sul server
 
